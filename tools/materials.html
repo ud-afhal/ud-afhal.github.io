@@ -102,13 +102,13 @@ tr.put td { background:var(--soft); }
 <div id="login" hidden>
   <fieldset>
     <legend>公開</legend>
-    <div class="row"><label class="mute">リポジトリ</label><input id="siteRepo" placeholder="owner/repo" autocomplete="off" spellcheck="false"></div>
-    <div class="row"><label class="mute">トークン（fine-grained・このリポジトリだけ・Contents: Read and write）</label><input id="siteToken" type="password" autocomplete="off"></div>
+    <div class="row"><label class="mute">リポジトリ</label><input id="siteRepo" placeholder="owner/repo" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" spellcheck="false"></div>
+    <div class="row"><label class="mute">トークン（fine-grained・このリポジトリだけ・Contents: Read and write）</label><input id="siteToken" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
   </fieldset>
   <fieldset>
     <legend>下書き</legend>
-    <div class="row"><label class="mute">リポジトリ</label><input id="draftsRepo" placeholder="owner/repo" autocomplete="off" spellcheck="false"></div>
-    <div class="row"><label class="mute">トークン（fine-grained・このリポジトリだけ・Contents: Read and write）</label><input id="draftsToken" type="password" autocomplete="off"></div>
+    <div class="row"><label class="mute">リポジトリ</label><input id="draftsRepo" placeholder="owner/repo" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" spellcheck="false"></div>
+    <div class="row"><label class="mute">トークン（fine-grained・このリポジトリだけ・Contents: Read and write）</label><input id="draftsToken" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
   </fieldset>
   <div class="row"><button class="primary" id="go">開く</button> <button id="forget">トークンを消す</button> <span class="warn" id="loginErr"></span></div>
 </div>
