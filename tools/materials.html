@@ -56,7 +56,7 @@ h2 { font-size:1.2rem; line-height:1.4; margin:22px 0 6px; display:flex; align-i
 h2:first-child { margin-top:0; }
 h2 button { font-size:14px; font-weight:400; }
 table { border-collapse:collapse; width:100%; font-size:14px; table-layout:fixed; }
-th:nth-child(1) { width:30%; } th:nth-child(3) { width:7em; } th:nth-child(4) { width:16rem; }
+th:nth-child(1) { width:30%; } th:nth-child(3) { width:7em; } th:nth-child(4) { width:20rem; }
 td { overflow-wrap:anywhere; }
 td, th { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
 th { font-weight:400; color:var(--mute); font-size:13px; }
@@ -120,6 +120,7 @@ const CATEGORIES = [
   { key: "drafts", name: "執筆中", legacy: true },
 ];
 const DRAFT_DIR = "drafts/";
+const TRASH_DIR = "trash/";   // 下書きのゴミ箱。名前は「日時_元の名前」。完全削除はしない
 const MAX_BYTES = 100 * 1024 * 1024;   // GitHub の1ファイルの上限
 const REPOS = {
   site: { label: "公開", key: "hp.site" },
@@ -216,8 +217,9 @@ async function commit(R, changes, message) {
   const tree = [];
   for (const c of todo) {
     if (c.del) { tree.push({ path: c.path, mode: "100644", type: "blob", sha: null }); continue; }
-    const b = await api(R.name, "/git/blobs", json({ content: bytesToB64(c.bytes), encoding: "base64" }));
-    tree.push({ path: c.path, mode: "100644", type: "blob", sha: b.sha });
+    // sha があれば、リポジトリにある中身をそのまま使う（同じリポジトリ内の移動）
+    const sha = c.sha || (await api(R.name, "/git/blobs", json({ content: bytesToB64(c.bytes), encoding: "base64" }))).sha;
+    tree.push({ path: c.path, mode: "100644", type: "blob", sha });
   }
   const t = await api(R.name, "/git/trees", json({ base_tree: parent.tree.sha, tree }));
   const cm = await api(R.name, "/git/commits", json({ message, tree: t.sha, parents: [head] }));
@@ -240,7 +242,7 @@ async function loadAll() {
     // 表題と日付（.txt だけ）
     const want = [];
     for (const [p, sha] of S.site.files) if (p.startsWith("materials/") && isText(p)) want.push(["site", sha]);
-    if (S.drafts) for (const [p, sha] of S.drafts.files) if (p.startsWith(DRAFT_DIR) && isText(p)) want.push(["drafts", sha]);
+    if (S.drafts) for (const [p, sha] of S.drafts.files) if ((p.startsWith(DRAFT_DIR) || p.startsWith(TRASH_DIR)) && isText(p)) want.push(["drafts", sha]);
     await Promise.all(want.filter(([, sha]) => !S.meta.has(sha)).map(async ([n, sha]) => {
       const t = utf8(await blob(n, sha));
       S.meta.set(sha, t === null ? { bad: true } : { title: macro(t, "title"), date: macro(t, "date") });
@@ -307,9 +309,50 @@ function viewDrafts() {
   h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
   for (const p of rows) {
     h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(p.slice(DRAFT_DIR.length))}</code></button></td>${metaCells(S.drafts.files.get(p))}`;
-    h += `<td class="act"><select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button></td></tr>`;
+    h += `<td class="act"><select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button><button data-trash="${esc(p)}">ゴミ箱へ</button></td></tr>`;
+  }
+  return h + `</table>` + viewTrash();
+}
+function viewTrash() {
+  const rows = [...S.drafts.files.keys()].filter(p => p.startsWith(TRASH_DIR) && isText(p)).sort().reverse();
+  if (!rows.length) return "";
+  let h = `<h2>ゴミ箱</h2><table><tr><th>ファイル</th><th>表題</th><th>捨てた日時</th><th></th></tr>`;
+  for (const p of rows) {
+    const { when, name } = trashName(p);
+    h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(name)}</code></button></td>${metaCells(S.drafts.files.get(p)).replace(/<td>[^<]*<\/td>$/, "")}<td>${esc(when)}</td>`;
+    h += `<td class="act"><button data-restore="${esc(p)}">戻す</button></td></tr>`;
   }
   return h + `</table>`;
+}
+// trash/20261207-1740_name.txt → { when: "2026-12-07 17:40", name: "name.txt" }
+function trashName(p) {
+  const f = p.slice(TRASH_DIR.length), m = f.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})_(.+)$/);
+  return m ? { when: `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`, name: m[7] } : { when: "", name: f };
+}
+
+// ---------- 下書きのゴミ箱 ----------
+// 本文だけを drafts/ と trash/ のあいだで移す（1コミット）。図は drafts/ に残す
+async function trashDraft(path) {
+  if (busy) return;
+  if (!confirm(`「${base(path)}」をゴミ箱へ移しますか`)) return;
+  const d = new Date(), z = n => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+  await moveWithin(path, `${TRASH_DIR}${stamp}_${base(path)}`, `下書きをゴミ箱へ: ${base(path)}`, "ゴミ箱へ移しました");
+}
+async function restoreDraft(path) {
+  if (busy) return;
+  const dest = DRAFT_DIR + trashName(path).name;
+  if (S.drafts.files.has(dest) && !confirm(`「${base(dest)}」はすでにあります。上書きしますか`)) return;
+  await moveWithin(path, dest, `ゴミ箱から戻す: ${base(dest)}`, "下書きに戻しました");
+}
+async function moveWithin(from, to, message, done) {
+  busy = true;
+  try {
+    await commit(S.drafts, [{ path: to, sha: S.drafts.files.get(from) }, { path: from, del: true }], message);
+    if (viewing === "drafts|" + from) closeView();
+    toast(done, 4000);
+  } catch (e) { fail("移せませんでした: " + e.message); }
+  finally { busy = false; try { await loadAll(); } catch (e) { fail(e.message); } render(); }
 }
 
 // ---------- 公開側の追加・差し替え・削除 ----------
@@ -472,6 +515,8 @@ document.addEventListener("click", async ev => {
     if (d.delete) { if (confirm(`「${base(d.delete)}」を削除しますか`)) { staged.set(d.delete, { del: true }); render(); } return; }
     if (d.unstage) { staged.delete(d.unstage); return render(); }
     if (d.toDrafts) return await toDrafts(d.toDrafts);
+    if (d.trash) return await trashDraft(d.trash);
+    if (d.restore) return await restoreDraft(d.restore);
     if (d.toSite) { const sel = document.querySelector(`select[data-dest-for="${CSS.escape(d.toSite)}"]`); return await toSite(d.toSite, sel.value); }
   } catch (e) { fail(e.message); }
 });
