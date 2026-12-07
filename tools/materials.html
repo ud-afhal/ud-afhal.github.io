@@ -291,7 +291,8 @@ function viewSite() {
         continue;
       }
       h += `<tr><td>${name}</td>${isText(p) ? metaCells(sha) : `<td></td><td></td>`}<td class="act">`;
-      h += `<button data-replace="${esc(p)}">差し替え</button><button data-delete="${esc(p)}">削除</button>`;
+      // 公開側では削除しない。外すときは「下書きへ」で移す
+      h += `<button data-replace="${esc(p)}">差し替え</button>`;
       if (isText(p)) h += `<button data-to-drafts="${esc(p)}" ${S.drafts ? "" : "disabled"}>下書きへ</button>`;
       h += `</td></tr>`;
     }
@@ -512,7 +513,6 @@ document.addEventListener("click", async ev => {
     if (d.view) { const i = d.view.indexOf("|"); return await view(d.view.slice(0, i), d.view.slice(i + 1)); }
     if (d.add) return await addFile(d.add);
     if (d.replace) return await replaceFile(d.replace);
-    if (d.delete) { if (confirm(`「${base(d.delete)}」を削除しますか`)) { staged.set(d.delete, { del: true }); render(); } return; }
     if (d.unstage) { staged.delete(d.unstage); return render(); }
     if (d.toDrafts) return await toDrafts(d.toDrafts);
     if (d.trash) return await trashDraft(d.trash);
