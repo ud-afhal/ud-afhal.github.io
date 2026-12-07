@@ -83,6 +83,7 @@ tr.add td { background:var(--soft); }
     <button data-tab="corr">訂正</button>
     <button data-tab="reports">レポート</button>
     <button data-tab="raw">生データ</button>
+    <button data-tab="trash">ゴミ箱</button>
   </nav>
   <div class="grow"></div>
   <div id="staged"><span id="stagedN"></span><button id="discard">破棄</button><button class="primary" id="save">保存</button></div>
@@ -181,8 +182,8 @@ const L = {
 };
 const staged = { add: [], del: new Set() };   // 保存していない訂正（追加と、既存の項目の削除）
 let tab = "notes", sel = { note: null, page: null };
-let showEx = false;   // 外した（exclude の訂正がある）ページ・ノートも出す
-const vis = x => showEx || !x.excluded;
+// ゴミ箱 = exclude の訂正があるページ・ノート。表示データからは隠すが、生データは残り、訂正を消せば戻る
+const vis = x => !x.excluded;
 
 async function loadAll() {
   $("#head").textContent = "読み込み中…";
@@ -340,13 +341,13 @@ function renderTree() {
   const pend = n => (n.pending || []).length;
   let h = "";
   for (const b of L.binders) {
+    if (!b.notes.some(vis)) continue;
     h += `<div class="binder"><span>${esc(b.title)}</span>${b.kind === "lettered" ? `<button class="link" data-rename-binder="${esc(b.id)}">名前</button>` : ""}</div>`;
     for (const n of b.notes.filter(vis)) {
       const cnt = n.pages.filter(p => !p.excluded).length;
       h += `<div class="note ${sel.note === n.id ? "on" : ""}" data-note="${esc(n.id)}"><span>${esc(n.title)}</span><span class="mute">${pend(n) ? `<span class="warn">●</span> ` : ""}${cnt}</span></div>`;
     }
   }
-  h += `<label class="mute" style="display:block;padding:14px 14px 0;font-size:13px"><input type="checkbox" id="showEx" ${showEx ? "checked" : ""}> 外したものも表示</label>`;
   if (L.legacy.length) h += `<div class="binder mute" title="${esc(L.legacy.map(l => l.path).join("\n"))}">古い形式 ${L.legacy.length}</div>`;
   $("#tree").innerHTML = h;
 }
@@ -358,6 +359,7 @@ async function render() {
   if (tab === "pending") return v.innerHTML = viewPending();
   if (tab === "corr") return v.innerHTML = viewCorr();
   if (tab === "reports") return v.innerHTML = await viewReports();
+  if (tab === "trash") { if (!L.strokes) { v.innerHTML = `<p class="mute">読み込み中…</p>`; await loadStrokes(); } return v.innerHTML = viewTrash(); }
   if (tab === "raw") { if (!L.strokes) { v.innerHTML = `<p class="mute">読み込み中…</p>`; await loadStrokes(); } return v.innerHTML = viewRaw(); }
   const note = L.notes.find(n => n.id === sel.note) || L.binders[0]?.notes.at(-1);
   if (!note) return v.innerHTML = `<p class="mute">ノートがありません</p>`;
@@ -368,7 +370,7 @@ async function render() {
 
 function viewNote(n) {
   const b = L.binders.find(x => x.id === n.binder);
-  let h = `<h2>${esc(n.title)}<button class="link" data-rename-note="${esc(n.id)}">名前</button>${n.excluded ? `<span class="mute" style="font-size:14px;font-weight:400">外しています</span>` : `<button class="link" data-exclude-note="${esc(n.id)}">外す</button>`}</h2>`;
+  let h = `<h2>${esc(n.title)}<button class="link" data-rename-note="${esc(n.id)}">名前</button>${n.excluded ? `<span class="mute" style="font-size:14px;font-weight:400">ゴミ箱</span><button class="link" data-restore-note="${esc(n.id)}">戻す</button>` : `<button class="link" data-exclude-note="${esc(n.id)}">ゴミ箱へ</button>`}</h2>`;
   h += `<div class="mute">${esc(b?.title || "")} · ${n.pages.length} 枚 · ${fmtTime(keyTime(n.opened))}${n.closed ? ` – ${fmtTime(keyTime(n.closed))}` : ""}</div>`;
   if (n.pending?.length) h += `<p class="warn">要確認 ${n.pending.length} 件</p>`;
   h += `<div class="grid" style="margin-top:14px">`;
@@ -394,7 +396,7 @@ function viewPage(n) {
   h += `<div class="row"><label>向き（${esc(p.orientationBy || "auto")}）</label>${[0, 90, 180, 270].map(r => `<button data-act="orient" data-key="${esc(key)}" data-v="${r}" ${r === (p.orientation || 0) ? `class="primary"` : ""}>${r}°</button>`).join(" ")}</div>`;
   h += `<div class="row"><label>移す</label><select id="pMove">${notes.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select> <button data-act="move" data-key="${esc(key)}">移す</button></div>`;
   h += `<div class="row"><label>並べ替え</label><select id="pAfter">${others.map(x => `<option value="${esc(x.strokes?.[0] || x.created)}">${n.pages.indexOf(x) + 1} 枚目の後</option>`).join("")}</select> <button data-act="after" data-key="${esc(key)}">移す</button></div>`;
-  h += `<div class="row">${p.excluded ? `<span class="mute">外しています（訂正タブで戻せます）</span>` : `<button data-act="exclude" data-key="${esc(key)}">このページを外す</button>`}</div>`;
+  h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
   const src = [...new Set((p.strokes || []).map(id => L.rawOf?.get(id)).filter(Boolean))];
   h += `<div class="row"><label>生データ</label>${src.map(x => `<code>${esc(x)}</code>`).join("<br>") || "—"}<div class="mute" style="font-size:12px">${p.strokes?.length || 0} 画 · <code>${esc(key)}</code></div></div>`;
   return h + `</div></div>`;
@@ -491,9 +493,42 @@ function viewRaw() {
   }
   return h + `</table>`;
 }
+// ---------- ゴミ箱 ----------
+function viewTrash() {
+  const notes = L.notes.filter(n => n.excluded);
+  const pages = L.notes.filter(n => !n.excluded).flatMap(n => n.pages.map((p, i) => ({ n, p, i })).filter(x => x.p.excluded));
+  let h = `<h2>ゴミ箱</h2>`;
+  if (!notes.length && !pages.length) return h + `<p class="mute">空です</p>`;
+  if (notes.length) {
+    h += `<table style="margin-bottom:18px"><tr><th>ノート</th><th>枚数</th><th></th></tr>`;
+    for (const n of notes) h += `<tr><td><button class="link" data-note="${esc(n.id)}">${esc(n.title)}</button></td><td>${n.pages.length}</td><td><button data-restore-note="${esc(n.id)}">戻す</button></td></tr>`;
+    h += `</table>`;
+  }
+  if (pages.length) {
+    h += `<div class="grid">`;
+    for (const { n, p, i } of pages) h += `<div class="card" data-trash-page="${esc(n.id)}|${esc(p.id)}">${pageSVG(p, L.strokes)}<div class="cap"><span>${esc(n.title)} · ${i + 1}</span><button data-restore-page="${esc(p.id)}">戻す</button></div></div>`;
+    h += `</div>`;
+  }
+  return h;
+}
+// 戻す = その exclude の訂正を消す（ほかの指定が同じ項目にあれば、exclude だけ外した項目に置き換える）
+function restore(match) {
+  let n = 0;
+  L.corr.items.forEach((c, i) => {
+    if (c.exclude !== true || !match(c) || staged.del.has(i)) return;
+    staged.del.add(i); n++;
+    const rest = { ...c }; delete rest.exclude; delete rest.memo;
+    if (Object.keys(rest).some(k => !["pageOf", "note"].includes(k))) staged.add.push({ ...c, exclude: undefined });
+  });
+  // まだ保存していない「ゴミ箱へ」はそのまま取り下げる
+  staged.add = staged.add.filter(c => !(c.exclude === true && match(c) && ++n));
+  if (!n) toast("対応する訂正が見つかりません");
+  renderStaged(); render();
+}
+
 // ---------- 操作 ----------
 document.addEventListener("click", async ev => {
-  const t = ev.target.closest("button, [data-note], [data-page]"); if (!t) return;
+  const t = ev.target.closest("button, [data-note], [data-page], [data-trash-page]"); if (!t) return;
   const d = t.dataset;
   if (d.tab) { tab = d.tab; sel.page = null; return render(); }
   if (d.note) { tab = "notes"; sel = { note: d.note, page: null }; return render(); }
@@ -503,7 +538,7 @@ document.addEventListener("click", async ev => {
     do i += +d.step; while (n.pages[i] && !vis(n.pages[i])); if (n.pages[i]) sel.page = n.pages[i].id; return render(); }
   if (d.renameBinder) { const b = L.binders.find(x => x.id === d.renameBinder); const t2 = prompt("バインダの名前", b.title); if (t2 && t2.trim() && t2 !== b.title) stage({ binder: b.id, title: t2.trim() }); return; }
   if (d.renameNote) { const n = L.notes.find(x => x.id === d.renameNote); const t2 = prompt("ノートの名前", n.title); if (t2 && t2.trim() && t2 !== n.title) stage({ note: n.id, title: t2.trim() }); return; }
-  if (d.excludeNote) { const n = L.notes.find(x => x.id === d.excludeNote); if (confirm(`「${n.title}」を出力から外しますか（生データは残ります）`)) stage({ note: n.id, exclude: true }); return; }
+  if (d.excludeNote) { const n = L.notes.find(x => x.id === d.excludeNote); if (confirm(`「${n.title}」をゴミ箱へ移しますか`)) stage({ note: n.id, exclude: true }); return; }
   if (d.act) {
     const k = d.key;
     if (d.act === "number") { const v = $("#pNum").value.trim(); if (!/^[1-9]\d{0,3}$/.test(v)) return toast("1–9999 の数字"); return stage({ pageOf: k, number: v }); }
@@ -518,9 +553,12 @@ document.addEventListener("click", async ev => {
     return stage({ command: d.read, read: v }); }
   if (d.del != null) { const i = +d.del; staged.del.has(i) ? staged.del.delete(i) : staged.del.add(i); renderStaged(); return render(); }
   if (d.unstage != null) { staged.add.splice(+d.unstage, 1); renderStaged(); return render(); }
+  if (d.restoreNote) return restore(c => c.note === d.restoreNote && !c.pageOf);
+  if (d.restorePage) { const pg = L.notes.flatMap(n => n.pages).find(p => p.id === d.restorePage); const keys = new Set([...(pg?.strokes || []), pg?.created]);
+    return restore(c => c.pageOf && keys.has(c.pageOf)); }
+  if (d.trashPage) { const [nid, pid] = d.trashPage.split("|"); tab = "notes"; sel = { note: nid, page: pid }; return render(); }
   if (d.report) { openReport = openReport === d.report ? null : d.report; return render(); }
 });
-document.addEventListener("change", e => { if (e.target.id === "showEx") { showEx = e.target.checked; render(); } });
 $("#save").onclick = save;
 $("#discard").onclick = () => { staged.add = []; staged.del.clear(); renderStaged(); render(); };
 $("#reload").onclick = async () => { try { await loadAll(); render(); } catch (e) { toast(e.message, 6000); } };
