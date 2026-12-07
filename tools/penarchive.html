@@ -213,11 +213,31 @@ async function loadAll() {
   for (const b of L.binders) b.notes.sort((a, b2) => String(a.opened).localeCompare(String(b2.opened)));
 
   await loadCorrections();
+  applyPending();
   L.reports = [...L.files.entries()].filter(([p]) => /^reports\/[^/]+\.json$/.test(p)).map(([p, f]) => ({ p, sha: f.sha, id: p.slice(8, -5) }))
     .sort((a, b) => b.id.localeCompare(a.id));
   L.strokes = null;
-  $("#head").textContent = fmtTime(L.head.date);
+  $("#head").textContent = fmtTime(L.head.date) + (L.waiting ? " · iPad 未同期" : "");
   $("#head").title = L.head.message;
+}
+
+// manifest はアプリが iPad で作り直すまで古い。ゴミ箱（exclude）と名前の訂正は、corrections.json から直接決める
+// （移動・並べ替え・番号・向きは iPad の同期のあとに反映される）
+function applyPending() {
+  const items = L.corr.items;
+  for (const n of L.notes) {
+    n.excluded = false;
+    for (const c of items) {
+      if (c.note === n.id && !c.pageOf && c.exclude === true) n.excluded = true;
+      if (c.note === n.id && !c.pageOf && c.title) n.title = c.title;
+    }
+    for (const p of n.pages) {
+      const ks = new Set(p.strokes || []); ks.add(p.created);
+      p.excluded = items.some(c => c.pageOf && c.exclude === true && ks.has(c.pageOf));
+    }
+  }
+  for (const b of L.binders) for (const c of items) if (c.binder === b.id && c.title) b.title = c.title;
+  L.waiting = /（ブラウザ）/.test(L.head.message);
 }
 
 async function loadCorrections() {
@@ -239,7 +259,7 @@ async function loadStrokes() {
     L.raws.push({ path: f.path, id: p.slice(4, -5), source: r.source, importedAt: r.importedAt, ids });
     $("#head").textContent = `生データ ${++done}/${raws.length}`;
   }));
-  $("#head").textContent = fmtTime(L.head.date);
+  $("#head").textContent = fmtTime(L.head.date) + (L.waiting ? " · iPad 未同期" : "");
   return L.strokes = out;
 }
 
