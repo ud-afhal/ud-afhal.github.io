@@ -56,13 +56,17 @@ main { padding:16px 20px; max-width:1100px; flex:1; min-width:0; }
 h2 { font-size:1.2rem; line-height:1.4; margin:22px 0 6px; display:flex; align-items:center; gap:12px; }
 h2:first-child { margin-top:0; }
 h2 button { font-size:14px; font-weight:400; }
-table { border-collapse:collapse; width:100%; font-size:14px; table-layout:fixed; }
-th:nth-child(1) { width:30%; } th:nth-child(3) { width:7em; } th:nth-child(4) { width:26rem; }
-td { overflow-wrap:anywhere; }
+table { border-collapse:collapse; width:100%; font-size:14px; }
+/* 幅が狭いとき（内容の表示中など）は、表題を細くせず、操作のボタンを折り返す */
+td:nth-child(1) { width:28%; overflow-wrap:anywhere; }
+td:nth-child(2) { min-width:9em; }
+td:nth-child(3) { white-space:nowrap; }
+th { white-space:nowrap; }
+td button.link { text-align:left; }
 td, th { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
 th { font-weight:400; color:var(--mute); font-size:13px; }
-td.act { white-space:nowrap; text-align:right; }
-td.act > * { margin-left:6px; }
+td.act { text-align:right; }
+td.act > * { margin:0 0 4px 6px; }
 code { font:12px ui-monospace, Consolas, monospace; overflow-wrap:anywhere; }
 tr.del td { text-decoration:line-through; opacity:.5; }
 tr.del td.act { text-decoration:none; opacity:1; }
@@ -76,7 +80,7 @@ tr.put td { background:var(--soft); }
 #msg { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); max-width:90vw; background:var(--fg); color:#fff; padding:6px 14px; border-radius:2px; display:none; z-index:9; }
 #msg.error { background:var(--warn); }
 @media (max-width:900px) { #wrap { display:block; } #pv { position:static; height:80vh; border-left:none; border-top:1px solid var(--line); } }
-@media (max-width:700px) { main { padding:12px; } td.act { white-space:normal; } }
+@media (max-width:700px) { main { padding:12px; } }
 </style>
 </head>
 <body>
@@ -304,7 +308,8 @@ function viewSite() {
 function viewDrafts() {
   if (!ready("drafts")) return `<p class="mute">下書きのリポジトリが設定されていません。</p>`;
   if (!S.drafts) return `<p class="warn">${esc(S.draftsError || "読み込めません")}</p>`;
-  const rows = [...S.drafts.files.keys()].filter(p => p.startsWith(DRAFT_DIR)).sort((a, b) => (isText(b) - isText(a)) || a.localeCompare(b, "ja"));
+  // 本文（.txt・.tex）と図だけ。README.md などは出さない
+  const rows = [...S.drafts.files.keys()].filter(p => p.startsWith(DRAFT_DIR) && (isText(p) || mimeOf(p))).sort((a, b) => (isText(b) - isText(a)) || a.localeCompare(b, "ja"));
   let h = `<h2>下書き<button data-draft-add>追加</button></h2>`;
   if (!rows.length) return h + `<p class="mute">ありません</p>` + viewTrash();
   h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
