@@ -1474,6 +1474,8 @@
           type="text"
           value="note.tex"
           autocomplete="off"
+          name="source-filename"
+          data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"
           spellcheck="false"
         >
       </label>
@@ -1537,6 +1539,7 @@
           <input
             id="githubRepo"
             type="text"
+            data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"
             placeholder="owner/repo"
             autocomplete="off"
             spellcheck="false"
@@ -1548,7 +1551,8 @@
           <input
             id="githubToken"
             type="password"
-            autocomplete="off"
+            autocomplete="new-password"
+            data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"
             spellcheck="false"
           >
         </label>
@@ -5584,6 +5588,35 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
       });
 
       sourceElement.addEventListener("input", updateGithubStatus);
+
+      // パスワードの自動入力が、ファイル名の欄に「設定」のリポジトリ名などを入れることがある
+      // （owner/repo → owner_repo.tex になり、開いている下書きの名前が変わる）。
+      // 欄にフォーカスがないときの変更は、自分で入力したものではないので元に戻す
+      // （入力したあと欄を離れたときの change は、入力した値と同じなので通す）。
+      let typedFilename = null;
+
+      for (const type of ["input", "change"]) {
+        ui.filename.addEventListener(type, () => {
+          if (document.activeElement === ui.filename) {
+            typedFilename = ui.filename.value;
+            return;
+          }
+
+          if (
+            typedFilename !== null &&
+            normalizeFilename(typedFilename) === normalizeFilename(ui.filename.value)
+          ) {
+            return;
+          }
+
+          const name = draftState.saved?.name || openedSnapshot.name;
+          if (name && ui.filename.value !== name) {
+            ui.filename.value = name;
+            scheduleDraftSave();
+            updateGithubStatus();
+          }
+        });
+      }
       ui.filename.addEventListener("input", updateGithubStatus);
 
       // ほかの端末で保存したものが一覧に出るよう、タブに戻ったときに読み直す。
