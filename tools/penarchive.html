@@ -82,6 +82,7 @@ tr.add td { background:var(--soft); }
     <button data-tab="pending">要確認</button>
     <button data-tab="corr">訂正</button>
     <button data-tab="reports">レポート</button>
+    <button data-tab="raw">生データ</button>
   </nav>
   <div class="grow"></div>
   <div id="staged"><span id="stagedN"></span><button id="discard">破棄</button><button class="primary" id="save">保存</button></div>
@@ -227,9 +228,12 @@ async function loadStrokes() {
   if (L.strokes) return L.strokes;
   const raws = [...L.files.entries()].filter(([p]) => /^raw\/[^/]+\.json$/.test(p));
   const out = new Map(); let done = 0;
-  await Promise.all(raws.map(async ([, f]) => {
+  L.raws = [];
+  await Promise.all(raws.map(async ([p, f]) => {
     const r = await blobJSON(f.sha);
+    const ids = (r.strokes || []).map(s => s.id).sort();
     for (const s of r.strokes || []) out.set(s.id, s);
+    L.raws.push({ path: f.path, id: p.slice(4, -5), source: r.source, importedAt: r.importedAt, ids });
     $("#head").textContent = `生データ ${++done}/${raws.length}`;
   }));
   $("#head").textContent = fmtTime(L.head.date);
@@ -351,6 +355,7 @@ async function render() {
   if (tab === "pending") return v.innerHTML = viewPending();
   if (tab === "corr") return v.innerHTML = viewCorr();
   if (tab === "reports") return v.innerHTML = await viewReports();
+  if (tab === "raw") { if (!L.strokes) { v.innerHTML = `<p class="mute">読み込み中…</p>`; await loadStrokes(); } return v.innerHTML = viewRaw(); }
   const note = L.notes.find(n => n.id === sel.note) || L.binders[0]?.notes.at(-1);
   if (!note) return v.innerHTML = `<p class="mute">ノートがありません</p>`;
   sel.note = note.id; renderTree();
@@ -454,6 +459,76 @@ async function reportDetail(sha) {
   return h;
 }
 
+// ---------- 生データ ----------
+// raw/*.json を丸ごと消す（元に戻せない。Git の履歴には残る）。iPad は次の同期でそのファイルを消し、
+// 「raw/ のファイルが減っていた」として全体を作り直す（Core/GitHubSync.swift・PenLibrary.organize）。
+// 消した Stroke を指す訂正も一緒に消す。送付済み・書き出し済み（pins.json）の Stroke を含むファイルは消さない。
+const STROKE_ID = /\d{13}-[0-9a-f]{8}/g;
+function strokePages() {
+  const m = new Map();
+  for (const n of L.notes) n.pages.forEach((p, i) => { for (const id of p.strokes || []) m.set(id, { note: n, idx: i }); });
+  return m;
+}
+async function pinnedIds() {
+  const f = L.files.get("pins.json"); if (!f) return new Set();
+  return new Set((await blobText(f.sha)).match(STROKE_ID) || []);
+}
+function viewRaw() {
+  const sp = strokePages();
+  const rows = [...L.raws].sort((a, b) => b.id.localeCompare(a.id));
+  let h = `<h2>生データ</h2><p class="warn" style="font-size:14px;margin:0 0 10px">削除は元に戻せません（GitHub の履歴には残ります）。</p>`;
+  h += `<table><tr><th>ファイル</th><th>取り込み</th><th>筆記</th><th>画</th><th>ノート</th><th></th></tr>`;
+  for (const r of rows) {
+    const notes = new Map();
+    for (const id of r.ids) { const x = sp.get(id); if (x) notes.set(x.note.id, (notes.get(x.note.id) || new Set()).add(x.idx + 1)); }
+    const where = [...notes].map(([nid, set]) => `${esc(L.notes.find(n => n.id === nid).title)} <span class="mute">(${[...set].sort((a, b) => a - b).join(", ")})</span>`).join("<br>");
+    const t0 = keyTime(r.ids[0]), t1 = keyTime(r.ids.at(-1));
+    h += `<tr><td><code>${esc(r.id)}</code><div class="mute" style="font-size:12px">${esc(r.source || "")}</div></td><td>${esc(fmtTime(r.importedAt ? new Date(r.importedAt) : null))}</td>`;
+    h += `<td>${esc(fmtTime(t0))}${t1 && t0 && t1 - t0 > 60000 ? ` –<br>${esc(fmtTime(t1))}` : ""}</td><td>${r.ids.length}</td><td>${where || `<span class="mute">なし</span>`}</td>`;
+    h += `<td><button data-raw-del="${esc(r.id)}">削除</button></td></tr>`;
+  }
+  return h + `</table>`;
+}
+async function deleteRaw(id) {
+  const r = L.raws.find(x => x.id === id); if (!r) return;
+  if (staged.add.length || staged.del.size) return toast("先に未保存の訂正を保存するか破棄してください", 4000);
+  const ids = new Set(r.ids);
+  const pinned = await pinnedIds();
+  if (r.ids.some(x => pinned.has(x))) return toast("送付済み・書き出し済みのページを含むので消せません", 5000);
+  const dropCorr = L.corr.items.filter(c => (JSON.stringify(c).match(STROKE_ID) || []).some(x => ids.has(x)));
+  const msg = `raw/${id}.json（${r.ids.length} 画）を削除します。元に戻せません。` +
+    (dropCorr.length ? `\nこの筆記を指す訂正 ${dropCorr.length} 件も消します。` : "") +
+    `\n\n確認のためファイル名（${id}）を入力してください。`;
+  if (prompt(msg) !== id) return toast("取り消しました");
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ref = await api(repoPath(`/git/ref/heads/${BRANCH}`));
+      const commit = await api(repoPath(`/git/commits/${ref.object.sha}`));
+      const tree = await api(repoPath(`/git/trees/${commit.tree.sha}?recursive=1`));
+      const entry = tree.tree.find(e => nfc(e.path) === `raw/${id}.json`);
+      if (!entry) { toast("すでにありません"); break; }
+      const entries = [{ path: entry.path, mode: "100644", type: "blob", sha: null }];
+      // corrections.json は最新の内容から、消す Stroke を指す項目だけを除く
+      const cf = tree.tree.find(e => e.path === "corrections.json");
+      let removed = 0;
+      if (cf) {
+        const file = JSON.parse(await blobText(cf.sha)); const before = (file.items || []).length;
+        file.items = (file.items || []).filter(c => !(JSON.stringify(c).match(STROKE_ID) || []).some(x => ids.has(x)));
+        removed = before - file.items.length;
+        if (removed) entries.push({ path: "corrections.json", mode: "100644", type: "blob", content: appleJSON(file) });
+      }
+      const nt = await api(repoPath("/git/trees"), { method: "POST", body: JSON.stringify({ base_tree: commit.tree.sha, tree: entries }) });
+      const nc = await api(repoPath("/git/commits"), { method: "POST", body: JSON.stringify({
+        message: `生データ ${id} を削除（ブラウザ）${removed ? `、訂正 ${removed} 件` : ""}`, tree: nt.sha, parents: [ref.object.sha] }) });
+      try { await api(repoPath(`/git/refs/heads/${BRANCH}`), { method: "PATCH", body: JSON.stringify({ sha: nc.sha, force: false }) }); }
+      catch (e) { if (e.status === 422 && attempt === 0) continue; throw e; }
+      toast("削除しました。iPad で同期すると全体が作り直されます", 5000);
+      break;
+    }
+    await loadAll(); await loadStrokes(); render();
+  } catch (e) { toast("削除できません: " + e.message, 6000); }
+}
+
 // ---------- 操作 ----------
 document.addEventListener("click", async ev => {
   const t = ev.target.closest("button, [data-note], [data-page]"); if (!t) return;
@@ -481,6 +556,7 @@ document.addEventListener("click", async ev => {
   if (d.del != null) { const i = +d.del; staged.del.has(i) ? staged.del.delete(i) : staged.del.add(i); renderStaged(); return render(); }
   if (d.unstage != null) { staged.add.splice(+d.unstage, 1); renderStaged(); return render(); }
   if (d.report) { openReport = openReport === d.report ? null : d.report; return render(); }
+  if (d.rawDel) return deleteRaw(d.rawDel);
 });
 $("#save").onclick = save;
 $("#discard").onclick = () => { staged.add = []; staged.del.clear(); renderStaged(); render(); };
