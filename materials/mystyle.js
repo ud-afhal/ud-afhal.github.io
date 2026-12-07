@@ -60,6 +60,13 @@
   // ================================================================
 
   const MATHJAX_CONFIG = {
+    // フォントの追加分（動的に読み込むJS・woff2）もサイト内から読む。
+    // 既定では cdn.jsdelivr.net から読むが、外部のスクリプトを同じドメインで動かさないため。
+    loader: {
+      paths: {
+        fonts: "/MathJax-4.1.3/fonts"
+      }
+    },
     startup: {
       typeset: false
     },

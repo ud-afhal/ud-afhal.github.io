@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com; form-action 'none'; base-uri 'none'">
+<title>資料の管理</title>
+<!--
+  ホームページの資料（materials/<カテゴリ>/ の .txt と図）を追加・差し替え・削除し、
+  下書き用の非公開リポジトリ（drafts/）とのあいだで移すページ。サイト内からはリンクしない。
+  リポジトリ名とトークンはページに含めない。開いた人のブラウザーの localStorage にだけ置く。
+  トークンは2つ（どちらも fine-grained・そのリポジトリだけ・Contents: Read and write）:
+    公開用  hp.site.*   … このサイトのリポジトリ
+    下書き用 hp.drafts.* … 下書きのリポジトリ（materials/editor.html と共用）
+  公開側の追加・差し替え・削除はためておき、「保存」で1コミットにする。
+  移動は2つのリポジトリにまたがるので、移す先に書いてから（1コミット）、元を消す（1コミット）。
+-->
+<style>
+/* ホームページ（ud-afhal.org）の style.css・materials/editor.html に合わせる。単体でも開けるように中に書く */
+:root { --bg:#f5eded; --fg:#202020; --line:#8d8585; --soft:#faf7f7; --mute:#555; --acc:#0000ee; --visited:#a00000; --warn:#a00000; }
+* { box-sizing:border-box; }
+body { margin:0; font:16px/1.55 Arial, "Yu Gothic", "Meiryo", sans-serif; color:var(--fg); background:var(--bg); }
+button, input, select { font:inherit; font-size:14px; color:inherit; }
+button { border:1px solid var(--line); background:transparent; border-radius:2px; padding:4px 10px; cursor:pointer; }
+button:hover:not(:disabled) { background:var(--soft); }
+button:disabled { opacity:.45; cursor:default; }
+button.primary { background:var(--fg); border-color:var(--fg); color:#fff; }
+button.primary:hover:not(:disabled) { background:#000; }
+button.link { border:none; padding:0; color:var(--acc); background:none; text-decoration:underline; }
+button.link:hover { color:var(--visited); background:none; }
+input, select { border:1px solid var(--line); background:#fff; border-radius:2px; padding:3px 6px; }
+header { display:flex; align-items:center; gap:18px; padding:8px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; flex-wrap:wrap; }
+header .brand { display:flex; align-items:center; gap:10px; color:var(--fg); text-decoration:none; font-weight:600; }
+header .brand img { display:block; height:34px; width:auto; }
+header nav { display:flex; gap:18px; }
+header nav button { border:none; padding:0; background:none; color:var(--acc); text-decoration:underline; font-size:16px; }
+header nav button:hover { background:none; color:var(--visited); }
+header nav button.on { color:var(--fg); text-decoration:none; font-weight:700; }
+header .grow { flex:1; }
+#staged { display:none; align-items:center; gap:8px; }
+#staged.on { display:flex; }
+.mute { color:var(--mute); }
+.warn { color:var(--warn); }
+main { padding:16px 20px; max-width:1100px; }
+h2 { font-size:1.2rem; line-height:1.4; margin:22px 0 6px; display:flex; align-items:center; gap:12px; }
+h2:first-child { margin-top:0; }
+h2 button { font-size:14px; font-weight:400; }
+table { border-collapse:collapse; width:100%; font-size:14px; table-layout:fixed; }
+th:nth-child(1) { width:28%; } th:nth-child(2) { width:34%; } th:nth-child(3) { width:12%; }
+td { overflow-wrap:anywhere; }
+td, th { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { font-weight:400; color:var(--mute); font-size:13px; }
+td.act { white-space:nowrap; text-align:right; }
+td.act > * { margin-left:6px; }
+code { font:12px ui-monospace, Consolas, monospace; overflow-wrap:anywhere; }
+tr.del td { text-decoration:line-through; opacity:.5; }
+tr.del td.act { text-decoration:none; opacity:1; }
+tr.put td { background:var(--soft); }
+.tag { font-size:12px; color:var(--mute); }
+#login { max-width:460px; margin:40px auto; padding:0 16px; }
+#login fieldset { border:1px solid var(--line); margin:0 0 14px; padding:8px 12px 12px; }
+#login .row { margin:8px 0; }
+#login label { display:block; font-size:13px; }
+#login input { width:100%; }
+#msg { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); max-width:90vw; background:var(--fg); color:#fff; padding:6px 14px; border-radius:2px; display:none; z-index:9; }
+#msg.error { background:var(--warn); }
+@media (max-width:700px) { main { padding:12px; } td.act { white-space:normal; } }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/"><img src="/images/header.png" alt="" onerror="this.remove()">資料の管理</a>
+  <nav id="tabs">
+    <button data-tab="site" class="on">公開</button>
+    <button data-tab="drafts">下書き</button>
+  </nav>
+  <div class="grow"></div>
+  <div id="staged"><span id="stagedN"></span><button id="discard">破棄</button><button class="primary" id="save">保存</button></div>
+  <button id="reload" title="再読み込み">↻</button>
+  <button id="settings" class="link">設定</button>
+</header>
+<main id="app" hidden></main>
+<div id="login" hidden>
+  <fieldset>
+    <legend>公開</legend>
+    <div class="row"><label class="mute">リポジトリ</label><input id="siteRepo" placeholder="owner/repo" autocomplete="off" spellcheck="false"></div>
+    <div class="row"><label class="mute">トークン（fine-grained・このリポジトリだけ・Contents: Read and write）</label><input id="siteToken" type="password" autocomplete="off"></div>
+  </fieldset>
+  <fieldset>
+    <legend>下書き</legend>
+    <div class="row"><label class="mute">リポジトリ</label><input id="draftsRepo" placeholder="owner/repo" autocomplete="off" spellcheck="false"></div>
+    <div class="row"><label class="mute">トークン（fine-grained・このリポジトリだけ・Contents: Read and write）</label><input id="draftsToken" type="password" autocomplete="off"></div>
+  </fieldset>
+  <div class="row"><button class="primary" id="go">開く</button> <button id="forget">トークンを消す</button> <span class="warn" id="loginErr"></span></div>
+</div>
+<input id="fileIn" type="file" hidden>
+<div id="msg"></div>
+<script>
+"use strict";
+// ---------- 設定 ----------
+// 公開側のカテゴリ（scripts/common.js の CATEGORIES と同じ）。drafts（執筆中）は移し終えたらなくす
+const CATEGORIES = [
+  { key: "notes", name: "勉強ノート" },
+  { key: "presentations", name: "発表ノート" },
+  { key: "drafts", name: "執筆中", legacy: true },
+];
+const DRAFT_DIR = "drafts/";
+const MAX_BYTES = 100 * 1024 * 1024;   // GitHub の1ファイルの上限
+const REPOS = {
+  site: { label: "公開", key: "hp.site" },
+  drafts: { label: "下書き", key: "hp.drafts" },
+};
+const conf = name => ({
+  repo: localStorage.getItem(REPOS[name].key + ".repo") || "",
+  token: localStorage.getItem(REPOS[name].key + ".token") || "",
+});
+const ready = name => { const c = conf(name); return Boolean(c.repo && c.token); };
+
+// ---------- 小物 ----------
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const encPath = p => p.split("/").map(encodeURIComponent).join("/");
+function toast(t, ms = 3000, error = false) { const m = $("#msg"); m.textContent = t; m.className = error ? "error" : ""; m.style.display = "block"; clearTimeout(toast.t); if (ms) toast.t = setTimeout(() => m.style.display = "none", ms); }
+$("#msg").onclick = () => $("#msg").style.display = "none";
+const fail = (t) => toast(t, 0, true);   // 消えない。クリックで閉じる
+function b64ToBytes(b64) { const bin = atob(b64.replace(/\s/g, "")); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+function bytesToB64(u) { let bin = ""; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(bin); }
+function utf8(bytes) { try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return null; } }
+const isText = p => /\.(txt|tex)$/i.test(p);
+const base = p => p.split("/").pop();
+
+// \title{…} などの中身（中かっこ1段の入れ子まで）
+function macro(src, name) {
+  const m = src.match(new RegExp("\\\\" + name + "\\s*\\{((?:[^{}]|\\{[^{}]*\\})*)\\}"));
+  return m ? m[1].trim() : "";
+}
+// .txt から相対パスで参照している図
+function images(src) {
+  const out = new Set(), re = /\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}/g; let m;
+  while ((m = re.exec(src))) { const p = m[1].trim(); if (p && !/^[a-z][a-z0-9+.-]*:/i.test(p) && !p.startsWith("/")) out.add(p); }
+  return [...out];
+}
+// baseFile のフォルダからの相対パスをリポジトリ内のパスに。外に出るものは null
+function resolve(baseFile, rel) {
+  const parts = baseFile.split("/").slice(0, -1);
+  for (const x of rel.split("/")) { if (!x || x === ".") continue; if (x === "..") { if (!parts.length) return null; parts.pop(); } else parts.push(x); }
+  return parts.join("/") || null;
+}
+
+// ---------- GitHub ----------
+async function api(name, path, opts = {}) {
+  const c = conf(name);
+  let r;
+  try {
+    r = await fetch(`https://api.github.com/repos/${c.repo}${path}`, {
+      ...opts, cache: "no-store",
+      headers: { "Authorization": "Bearer " + c.token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(opts.headers || {}) },
+    });
+  } catch { const e = new Error("GitHub に接続できません"); e.status = 0; throw e; }
+  if (!r.ok) {
+    const e = new Error(`${REPOS[name].label}: ` + (r.status === 401 ? "トークンが無効です" : r.status === 403 ? "トークンの権限が足りません" : r.status === 404 ? "見つかりません" : `${r.status} ${(await r.text()).slice(0, 160)}`));
+    e.status = r.status; throw e;
+  }
+  return r.status === 204 ? null : r.json();
+}
+const json = body => ({ method: "POST", body: JSON.stringify(body) });
+
+// リポジトリの中身（パス → blob の sha）。空のリポジトリは head なし
+async function loadRepo(name) {
+  const info = await api(name, "");
+  const R = { name, branch: info.default_branch, head: null, files: new Map() };
+  let ref;
+  try { ref = await api(name, `/git/ref/heads/${encPath(R.branch)}`); }
+  catch (e) { if (e.status === 404 || e.status === 409) return R; throw e; }
+  R.head = ref.object.sha;
+  const commit = await api(name, `/git/commits/${R.head}`);
+  const tree = await api(name, `/git/trees/${commit.tree.sha}?recursive=1`);
+  if (tree.truncated) toast("ファイルが多すぎて一部しか読めません", 6000);
+  for (const e of tree.tree) if (e.type === "blob") R.files.set(e.path, e.sha);
+  return R;
+}
+const blobCache = new Map();
+async function blob(name, sha) {
+  if (!blobCache.has(sha)) blobCache.set(sha, b64ToBytes((await api(name, `/git/blobs/${sha}`)).content));
+  return blobCache.get(sha);
+}
+
+// 変更を1コミットにする。changes: [{ path, bytes }]（書く）・[{ path, del: true }]（消す）
+// head は読み込んだときのもの。そのあとにほかで更新されていたら失敗する（上書きしない）
+async function commit(R, changes, message) {
+  let head = R.head;
+  let todo = changes;
+  if (!head) {
+    // 空のリポジトリ: 最初の1ファイルは contents API で作る（git の API は空のリポジトリでは使えない）
+    const first = changes.find(c => !c.del);
+    const r = await api(R.name, `/contents/${encPath(first.path)}`, { method: "PUT", body: JSON.stringify({ message, content: bytesToB64(first.bytes) }) });
+    head = r.commit.sha; todo = changes.filter(c => c !== first && !c.del);
+    if (!todo.length) return head;
+  }
+  const parent = await api(R.name, `/git/commits/${head}`);
+  const tree = [];
+  for (const c of todo) {
+    if (c.del) { tree.push({ path: c.path, mode: "100644", type: "blob", sha: null }); continue; }
+    const b = await api(R.name, "/git/blobs", json({ content: bytesToB64(c.bytes), encoding: "base64" }));
+    tree.push({ path: c.path, mode: "100644", type: "blob", sha: b.sha });
+  }
+  const t = await api(R.name, "/git/trees", json({ base_tree: parent.tree.sha, tree }));
+  const cm = await api(R.name, "/git/commits", json({ message, tree: t.sha, parents: [head] }));
+  try { await api(R.name, `/git/refs/heads/${encPath(R.branch)}`, { method: "PATCH", body: JSON.stringify({ sha: cm.sha, force: false }) }); }
+  catch (e) { if (e.status === 422 || e.status === 409) { const x = new Error(`${REPOS[R.name].label}: 読み込んだあとにほかで更新されています。↻ で読み直してからやり直してください`); x.status = e.status; throw x; } throw e; }
+  return cm.sha;
+}
+
+// ---------- 状態 ----------
+const S = { site: null, drafts: null, draftsError: "", meta: new Map() };   // meta: sha → { title, date }
+const staged = new Map();   // 公開側の保存していない変更: path → { bytes, replace } または { del: true }
+let tab = "site", busy = false;
+
+async function loadAll() {
+  $("#reload").disabled = true;
+  try {
+    S.site = await loadRepo("site");
+    S.drafts = null; S.draftsError = "";
+    if (ready("drafts")) { try { S.drafts = await loadRepo("drafts"); } catch (e) { S.draftsError = e.message; } }
+    // 表題と日付（.txt だけ）
+    const want = [];
+    for (const [p, sha] of S.site.files) if (p.startsWith("materials/") && isText(p)) want.push(["site", sha]);
+    if (S.drafts) for (const [p, sha] of S.drafts.files) if (p.startsWith(DRAFT_DIR) && isText(p)) want.push(["drafts", sha]);
+    await Promise.all(want.filter(([, sha]) => !S.meta.has(sha)).map(async ([n, sha]) => {
+      const t = utf8(await blob(n, sha));
+      S.meta.set(sha, t === null ? { bad: true } : { title: macro(t, "title"), date: macro(t, "date") });
+    }));
+  } finally { $("#reload").disabled = false; }
+}
+
+// ---------- 画面 ----------
+function renderStaged() {
+  $("#staged").classList.toggle("on", staged.size > 0);
+  $("#stagedN").textContent = `未保存 ${staged.size}`;
+}
+function render() {
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  renderStaged();
+  $("#app").innerHTML = tab === "drafts" ? viewDrafts() : viewSite();
+}
+function metaCells(sha) {
+  const m = S.meta.get(sha);
+  if (!m) return `<td></td><td></td>`;
+  if (m.bad) return `<td class="warn">UTF-8 ではありません</td><td></td>`;
+  return `<td>${esc(m.title) || `<span class="mute">（\\title なし）</span>`}</td><td>${esc(m.date)}</td>`;
+}
+const destOptions = () => CATEGORIES.filter(c => !c.legacy).map(c => `<option value="${c.key}">${esc(c.name)}</option>`).join("");
+
+function viewSite() {
+  let h = "";
+  for (const cat of CATEGORIES) {
+    const dir = `materials/${cat.key}/`;
+    const paths = new Set([...S.site.files.keys()].filter(p => p.startsWith(dir)));
+    for (const p of staged.keys()) if (p.startsWith(dir)) paths.add(p);
+    if (cat.legacy && !paths.size) continue;
+    const rows = [...paths].sort((a, b) => (isText(b) - isText(a)) || a.localeCompare(b, "ja"));
+    h += `<h2>${esc(cat.name)}${cat.legacy ? "" : `<button data-add="${dir}">追加</button>`}</h2>`;
+    if (!rows.length) { h += `<p class="mute">ありません</p>`; continue; }
+    h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
+    for (const p of rows) {
+      const st = staged.get(p), sha = S.site.files.get(p), rel = esc(p.slice(dir.length));
+      if (st?.del) { h += `<tr class="del"><td><code>${rel}</code></td>${metaCells(sha)}<td class="act"><button class="link" data-unstage="${esc(p)}">戻す</button></td></tr>`; continue; }
+      if (st) {
+        const t = isText(p) ? utf8(st.bytes) : null;
+        h += `<tr class="put"><td><code>${rel}</code> <span class="tag">${st.replace ? "差し替え" : "追加"}</span></td>`;
+        h += t !== null ? `<td>${esc(macro(t, "title"))}</td><td>${esc(macro(t, "date"))}</td>` : `<td></td><td></td>`;
+        h += `<td class="act"><button class="link" data-unstage="${esc(p)}">やめる</button></td></tr>`;
+        continue;
+      }
+      h += `<tr><td><code>${rel}</code></td>${isText(p) ? metaCells(sha) : `<td></td><td></td>`}<td class="act">`;
+      h += `<button data-replace="${esc(p)}">差し替え</button><button data-delete="${esc(p)}">削除</button>`;
+      if (isText(p)) h += `<button data-to-drafts="${esc(p)}" ${S.drafts ? "" : "disabled"}>下書きへ</button>`;
+      h += `</td></tr>`;
+    }
+    h += `</table>`;
+  }
+  return h;
+}
+
+function viewDrafts() {
+  if (!ready("drafts")) return `<p class="mute">下書きのリポジトリが設定されていません。</p>`;
+  if (!S.drafts) return `<p class="warn">${esc(S.draftsError || "読み込めません")}</p>`;
+  const rows = [...S.drafts.files.keys()].filter(p => p.startsWith(DRAFT_DIR) && isText(p)).sort((a, b) => a.localeCompare(b, "ja"));
+  let h = `<h2>下書き</h2>`;
+  if (!rows.length) return h + `<p class="mute">ありません</p>`;
+  h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
+  for (const p of rows) {
+    h += `<tr><td><code>${esc(p.slice(DRAFT_DIR.length))}</code></td>${metaCells(S.drafts.files.get(p))}`;
+    h += `<td class="act"><select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button></td></tr>`;
+  }
+  return h + `</table>`;
+}
+
+// ---------- 公開側の追加・差し替え・削除 ----------
+function pickFile() {
+  return new Promise(res => {
+    const inp = $("#fileIn"); inp.value = "";
+    inp.onchange = () => res(inp.files[0] || null);
+    inp.click();
+  });
+}
+async function readUpload(file) {
+  if (file.size > MAX_BYTES) { toast("100 MB を超えるファイルは置けません", 5000, true); return null; }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (isText(file.name) && utf8(bytes) === null) { toast("UTF-8 のテキストではありません（公開の更新が止まります）", 6000, true); return null; }
+  return bytes;
+}
+async function addFile(dir) {
+  const file = await pickFile(); if (!file) return;
+  const name = file.name.normalize("NFC");
+  if (name.startsWith(".")) return toast("このファイル名は使えません", 4000, true);
+  const bytes = await readUpload(file); if (!bytes) return;
+  const path = dir + name;
+  const exists = S.site.files.has(path);
+  if (exists && !confirm(`「${name}」はすでにあります。差し替えますか`)) return;
+  staged.set(path, { bytes, replace: exists }); render();
+}
+async function replaceFile(path) {
+  const file = await pickFile(); if (!file) return;
+  if (isText(path) !== isText(file.name) && !confirm(`「${file.name}」の中身で「${base(path)}」を差し替えますか`)) return;
+  const bytes = await readUpload(file); if (!bytes) return;
+  staged.set(path, { bytes, replace: true }); render();
+}
+async function save() {
+  if (!staged.size || busy) return;
+  busy = true; $("#save").disabled = true;
+  try {
+    const changes = [...staged].map(([path, st]) => st.del ? { path, del: true } : { path, bytes: st.bytes });
+    const words = [...staged].map(([p, st]) => `${st.del ? "削除" : st.replace ? "差し替え" : "追加"} ${base(p)}`);
+    const message = "資料: " + (words.length > 3 ? `${words.slice(0, 3).join("・")} ほか${words.length - 3}件` : words.join("・"));
+    await commit(S.site, changes, message);
+    staged.clear();
+    toast("保存しました。数分で公開されます", 5000);
+    await loadAll(); render();
+  } catch (e) { fail("保存できません: " + e.message); }
+  finally { busy = false; $("#save").disabled = false; }
+}
+
+// ---------- 移動（下書き ⇄ 公開） ----------
+// 本文と、本文が参照している図（元のリポジトリにあるもの）を移す。
+// 1. 移す先に書く（1コミット） 2. 元から消す（1コミット）。2 で失敗したら、両方にある状態になる
+async function move(from, srcPath, to, destPath) {
+  if (busy) return;
+  if (staged.size) return toast("先に保存か破棄をしてください", 4000, true);
+  const A = S[from], B = S[to];
+  const text = utf8(await blob(from, A.files.get(srcPath)));
+  if (text === null) return toast("UTF-8 のテキストではないので移せません", 5000, true);
+  const files = [{ src: srcPath, dest: destPath }];
+  const missing = [];
+  for (const rel of images(text)) {
+    const s = resolve(srcPath, rel), d = resolve(destPath, rel);
+    if (!s || !d) { missing.push(rel); continue; }
+    if (A.files.has(s)) files.push({ src: s, dest: d }); else missing.push(rel);
+  }
+  const over = files.filter(f => B.files.has(f.dest)).map(f => f.dest);
+  let q = `「${base(srcPath)}」を${REPOS[to].label}の ${destPath} へ移します。` + (files.length > 1 ? `図 ${files.length - 1} 件も移します。` : "");
+  if (over.length) q += `\n次のファイルは上書きされます:\n${over.join("\n")}`;
+  if (missing.length) q += `\n次の図は見つからないので移しません:\n${missing.join("\n")}`;
+  if (!confirm(q)) return;
+
+  busy = true; render();
+  try {
+    const writes = [];
+    for (const f of files) writes.push({ path: f.dest, bytes: await blob(from, A.files.get(f.src)) });
+    try { await commit(B, writes, `${REPOS[to].label}へ移動: ${base(destPath)}`); }
+    catch (e) { fail("移せませんでした（どちらも変えていません）: " + e.message); return; }
+
+    // 元から消す。図は、元に残るほかの .txt が参照していなければ消す
+    const moved = new Set(files.map(f => f.src));
+    const keep = new Set();
+    for (const [p, sha] of A.files) {
+      if (!isText(p) || moved.has(p)) continue;
+      const t = utf8(await blob(from, sha)); if (t === null) continue;
+      for (const rel of images(t)) { const r = resolve(p, rel); if (r) keep.add(r); }
+    }
+    const dels = files.filter(f => f.src === srcPath || !keep.has(f.src)).map(f => ({ path: f.src, del: true }));
+    try { await commit(A, dels, `${REPOS[to].label}へ移動したので削除: ${base(srcPath)}`); }
+    catch (e) { fail(`${REPOS[to].label}には移しましたが、${REPOS[from].label}から消せませんでした。両方に残っています: ` + e.message); return; }
+    toast(`${REPOS[to].label}へ移しました` + (to === "site" ? "。数分で公開されます" : ""), 5000);
+  } finally {
+    busy = false;
+    try { await loadAll(); } catch (e) { fail(e.message); }
+    render();
+  }
+}
+// 下書き → 公開。.tex は .txt にする（公開の変換は .txt だけが対象）
+function toSite(srcPath, catKey) {
+  const name = base(srcPath).replace(/\.tex$/i, ".txt");
+  return move("drafts", srcPath, "site", `materials/${catKey}/${name}`);
+}
+function toDrafts(srcPath) {
+  return move("site", srcPath, "drafts", DRAFT_DIR + base(srcPath));
+}
+
+// ---------- 操作 ----------
+document.addEventListener("click", async ev => {
+  const t = ev.target.closest("button"); if (!t || t.closest("#login") || t.closest("header")) return;
+  const d = t.dataset;
+  try {
+    if (d.add) return await addFile(d.add);
+    if (d.replace) return await replaceFile(d.replace);
+    if (d.delete) { if (confirm(`「${base(d.delete)}」を削除しますか`)) { staged.set(d.delete, { del: true }); render(); } return; }
+    if (d.unstage) { staged.delete(d.unstage); return render(); }
+    if (d.toDrafts) return await toDrafts(d.toDrafts);
+    if (d.toSite) { const sel = document.querySelector(`select[data-dest-for="${CSS.escape(d.toSite)}"]`); return await toSite(d.toSite, sel.value); }
+  } catch (e) { fail(e.message); }
+});
+$("#tabs").onclick = ev => { const b = ev.target.closest("button"); if (b) { tab = b.dataset.tab; render(); } };
+$("#save").onclick = save;
+$("#discard").onclick = () => { if (confirm("保存していない変更を破棄しますか")) { staged.clear(); render(); } };
+$("#reload").onclick = async () => { if (staged.size && !confirm("保存していない変更を破棄して読み直しますか")) return; staged.clear(); try { await loadAll(); render(); } catch (e) { fail(e.message); } };
+$("#settings").onclick = () => { if (staged.size && !confirm("保存していない変更を破棄しますか")) return; staged.clear(); showLogin(""); };
+window.addEventListener("beforeunload", e => { if (staged.size || busy) e.preventDefault(); });
+
+function showLogin(err) {
+  $("#app").hidden = true; $("#login").hidden = false; $("#loginErr").textContent = err;
+  for (const n of Object.keys(REPOS)) { const c = conf(n); $(`#${n}Repo`).value = c.repo; $(`#${n}Token`).value = ""; $(`#${n}Token`).placeholder = c.token ? "保存済み" : ""; }
+}
+async function start() {
+  if (!ready("site")) return showLogin("");
+  try { await loadAll(); $("#login").hidden = true; $("#app").hidden = false; render(); }
+  catch (e) { showLogin(e.message); }
+}
+$("#go").onclick = () => {
+  for (const n of Object.keys(REPOS)) {
+    const repo = $(`#${n}Repo`).value.trim(), tok = $(`#${n}Token`).value.trim();
+    if (repo && !/^[\w.-]+\/[\w.-]+$/.test(repo)) return $("#loginErr").textContent = "リポジトリは owner/repo の形で";
+    if (repo) localStorage.setItem(REPOS[n].key + ".repo", repo); else localStorage.removeItem(REPOS[n].key + ".repo");
+    if (tok) localStorage.setItem(REPOS[n].key + ".token", tok);
+  }
+  if (conf("site").repo && conf("site").repo === conf("drafts").repo) return $("#loginErr").textContent = "公開と下書きは別のリポジトリにしてください";
+  $("#loginErr").textContent = ""; start();
+};
+$("#forget").onclick = () => { if (confirm("このブラウザーから2つのトークンを消しますか")) { for (const n of Object.keys(REPOS)) localStorage.removeItem(REPOS[n].key + ".token"); showLogin(""); } };
+start();
+</script>
+</body>
+</html>
