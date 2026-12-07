@@ -8,13 +8,14 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src https://api.github.com; worker-src blob:; form-action 'none'; base-uri 'none'">
 <title>資料の管理</title>
 <!--
-  ホームページの資料（materials/<カテゴリ>/ の .txt と図）を追加・差し替え・削除し、
+  ホームページの資料（materials/<カテゴリ>/ の .txt と図）を追加し、
   下書き用の非公開リポジトリ（drafts/）とのあいだで移すページ。サイト内からはリンクしない。
   リポジトリ名とトークンはページに含めない。開いた人のブラウザーの localStorage にだけ置く。
   トークンは2つ（どちらも fine-grained・そのリポジトリだけ・Contents: Read and write）:
     公開用  hp.site.*   … このサイトのリポジトリ
     下書き用 hp.drafts.* … 下書きのリポジトリ（materials/editor.html と共用）
-  公開側の追加・差し替え・削除はためておき、「保存」で1コミットにする。
+  公開側は追加だけ（差し替え・削除はしない。外すときは「下書きへ」）。追加はためておき、「保存」で1コミットにする。
+  下書き側の追加・差し替え・ゴミ箱へ・戻すは、その場で1コミットずつ。
   移動は2つのリポジトリにまたがるので、移す先に書いてから（1コミット）、元を消す（1コミット）。
 -->
 <style>
@@ -56,7 +57,7 @@ h2 { font-size:1.2rem; line-height:1.4; margin:22px 0 6px; display:flex; align-i
 h2:first-child { margin-top:0; }
 h2 button { font-size:14px; font-weight:400; }
 table { border-collapse:collapse; width:100%; font-size:14px; table-layout:fixed; }
-th:nth-child(1) { width:30%; } th:nth-child(3) { width:7em; } th:nth-child(4) { width:20rem; }
+th:nth-child(1) { width:30%; } th:nth-child(3) { width:7em; } th:nth-child(4) { width:26rem; }
 td { overflow-wrap:anywhere; }
 td, th { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
 th { font-weight:400; color:var(--mute); font-size:13px; }
@@ -285,14 +286,13 @@ function viewSite() {
       if (st?.del) { h += `<tr class="del"><td>${name}</td>${metaCells(sha)}<td class="act"><button class="link" data-unstage="${esc(p)}">戻す</button></td></tr>`; continue; }
       if (st) {
         const t = isText(p) ? utf8(st.bytes) : null;
-        h += `<tr class="put"><td>${name} <span class="tag">${st.replace ? "差し替え" : "追加"}</span></td>`;
+        h += `<tr class="put"><td>${name} <span class="tag">追加</span></td>`;
         h += t !== null ? `<td>${esc(macro(t, "title"))}</td><td>${esc(macro(t, "date"))}</td>` : `<td></td><td></td>`;
         h += `<td class="act"><button class="link" data-unstage="${esc(p)}">やめる</button></td></tr>`;
         continue;
       }
       h += `<tr><td>${name}</td>${isText(p) ? metaCells(sha) : `<td></td><td></td>`}<td class="act">`;
-      // 公開側では削除しない。外すときは「下書きへ」で移す
-      h += `<button data-replace="${esc(p)}">差し替え</button>`;
+      // 公開側では差し替え・削除をしない。外すときは「下書きへ」で移す
       if (isText(p)) h += `<button data-to-drafts="${esc(p)}" ${S.drafts ? "" : "disabled"}>下書きへ</button>`;
       h += `</td></tr>`;
     }
@@ -304,13 +304,16 @@ function viewSite() {
 function viewDrafts() {
   if (!ready("drafts")) return `<p class="mute">下書きのリポジトリが設定されていません。</p>`;
   if (!S.drafts) return `<p class="warn">${esc(S.draftsError || "読み込めません")}</p>`;
-  const rows = [...S.drafts.files.keys()].filter(p => p.startsWith(DRAFT_DIR) && isText(p)).sort((a, b) => a.localeCompare(b, "ja"));
-  let h = `<h2>下書き</h2>`;
-  if (!rows.length) return h + `<p class="mute">ありません</p>`;
+  const rows = [...S.drafts.files.keys()].filter(p => p.startsWith(DRAFT_DIR)).sort((a, b) => (isText(b) - isText(a)) || a.localeCompare(b, "ja"));
+  let h = `<h2>下書き<button data-draft-add>追加</button></h2>`;
+  if (!rows.length) return h + `<p class="mute">ありません</p>` + viewTrash();
   h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
   for (const p of rows) {
-    h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(p.slice(DRAFT_DIR.length))}</code></button></td>${metaCells(S.drafts.files.get(p))}`;
-    h += `<td class="act"><select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button><button data-trash="${esc(p)}">ゴミ箱へ</button></td></tr>`;
+    h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(p.slice(DRAFT_DIR.length))}</code></button></td>${isText(p) ? metaCells(S.drafts.files.get(p)) : "<td></td><td></td>"}<td class="act">`;
+    if (isText(p)) h += `<select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button>`;
+    h += `<button data-draft-replace="${esc(p)}">差し替え</button>`;
+    if (isText(p)) h += `<button data-trash="${esc(p)}">ゴミ箱へ</button>`;
+    h += `</td></tr>`;
   }
   return h + `</table>` + viewTrash();
 }
@@ -376,22 +379,39 @@ async function addFile(dir) {
   if (name.startsWith(".")) return toast("このファイル名は使えません", 4000, true);
   const bytes = await readUpload(file); if (!bytes) return;
   const path = dir + name;
-  const exists = S.site.files.has(path);
-  if (exists && !confirm(`「${name}」はすでにあります。差し替えますか`)) return;
-  staged.set(path, { bytes, replace: exists }); render();
+  if (S.site.files.has(path)) return toast(`「${name}」はすでにあります（公開側では差し替えません）`, 5000, true);
+  staged.set(path, { bytes }); render();
 }
-async function replaceFile(path) {
+// ---------- 下書き側の追加・差し替え（その場で1コミット） ----------
+async function draftAdd() {
+  if (busy) return;
   const file = await pickFile(); if (!file) return;
-  if (isText(path) !== isText(file.name) && !confirm(`「${file.name}」の中身で「${base(path)}」を差し替えますか`)) return;
+  const name = file.name.normalize("NFC");
+  if (name.startsWith(".")) return toast("このファイル名は使えません", 4000, true);
   const bytes = await readUpload(file); if (!bytes) return;
-  staged.set(path, { bytes, replace: true }); render();
+  const path = DRAFT_DIR + name;
+  if (S.drafts.files.has(path)) return toast(`「${name}」はすでにあります。差し替えを使ってください`, 5000, true);
+  await draftWrite(path, bytes, `下書きを追加: ${name}`, "追加しました");
+}
+async function draftReplace(path) {
+  if (busy) return;
+  const file = await pickFile(); if (!file) return;
+  const bytes = await readUpload(file); if (!bytes) return;
+  if (!confirm(`「${base(path)}」の中身を「${file.name}」で置き換えますか`)) return;
+  await draftWrite(path, bytes, `下書きを差し替え: ${base(path)}`, "差し替えました");
+}
+async function draftWrite(path, bytes, message, done) {
+  busy = true;
+  try { await commit(S.drafts, [{ path, bytes }], message); toast(done, 4000); }
+  catch (e) { fail("保存できません: " + e.message); }
+  finally { busy = false; try { await loadAll(); } catch (e) { fail(e.message); } render(); if (viewing === "drafts|" + path) view("drafts", path); }
 }
 async function save() {
   if (!staged.size || busy) return;
   busy = true; $("#save").disabled = true;
   try {
     const changes = [...staged].map(([path, st]) => st.del ? { path, del: true } : { path, bytes: st.bytes });
-    const words = [...staged].map(([p, st]) => `${st.del ? "削除" : st.replace ? "差し替え" : "追加"} ${base(p)}`);
+    const words = [...staged].map(([p, st]) => `${st.del ? "削除" : "追加"} ${base(p)}`);
     const message = "資料: " + (words.length > 3 ? `${words.slice(0, 3).join("・")} ほか${words.length - 3}件` : words.join("・"));
     await commit(S.site, changes, message);
     staged.clear();
@@ -512,10 +532,11 @@ document.addEventListener("click", async ev => {
   try {
     if (d.view) { const i = d.view.indexOf("|"); return await view(d.view.slice(0, i), d.view.slice(i + 1)); }
     if (d.add) return await addFile(d.add);
-    if (d.replace) return await replaceFile(d.replace);
     if (d.unstage) { staged.delete(d.unstage); return render(); }
     if (d.toDrafts) return await toDrafts(d.toDrafts);
     if (d.trash) return await trashDraft(d.trash);
+    if ("draftAdd" in d) return await draftAdd();
+    if (d.draftReplace) return await draftReplace(d.draftReplace);
     if (d.restore) return await restoreDraft(d.restore);
     if (d.toSite) { const sel = document.querySelector(`select[data-dest-for="${CSS.escape(d.toSite)}"]`); return await toSite(d.toSite, sel.value); }
   } catch (e) { fail(e.message); }
