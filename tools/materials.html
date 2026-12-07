@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src https://api.github.com; worker-src blob:; form-action 'none'; base-uri 'none'">
 <title>資料の管理</title>
 <!--
   ホームページの資料（materials/<カテゴリ>/ の .txt と図）を追加・差し替え・削除し、
@@ -43,12 +43,20 @@ header .grow { flex:1; }
 #staged.on { display:flex; }
 .mute { color:var(--mute); }
 .warn { color:var(--warn); }
-main { padding:16px 20px; max-width:1100px; }
+#wrap { display:flex; align-items:flex-start; }
+main { padding:16px 20px; max-width:1100px; flex:1; min-width:0; }
+#pv { flex:1; min-width:0; position:sticky; top:51px; height:calc(100vh - 51px); border-left:1px solid var(--line); display:flex; flex-direction:column; }
+#pv[hidden] { display:none; }
+#pv .bar { display:flex; align-items:center; gap:10px; padding:6px 12px; border-bottom:1px solid var(--line); font-size:14px; }
+#pv .bar code { flex:1; }
+#pv iframe { flex:1; width:100%; border:0; background:#fff; }
+#pv .other { padding:16px; }
+#pv .other img { max-width:100%; background:#fff; }
 h2 { font-size:1.2rem; line-height:1.4; margin:22px 0 6px; display:flex; align-items:center; gap:12px; }
 h2:first-child { margin-top:0; }
 h2 button { font-size:14px; font-weight:400; }
 table { border-collapse:collapse; width:100%; font-size:14px; table-layout:fixed; }
-th:nth-child(1) { width:28%; } th:nth-child(2) { width:34%; } th:nth-child(3) { width:12%; }
+th:nth-child(1) { width:30%; } th:nth-child(3) { width:7em; } th:nth-child(4) { width:16rem; }
 td { overflow-wrap:anywhere; }
 td, th { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
 th { font-weight:400; color:var(--mute); font-size:13px; }
@@ -66,6 +74,7 @@ tr.put td { background:var(--soft); }
 #login input { width:100%; }
 #msg { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); max-width:90vw; background:var(--fg); color:#fff; padding:6px 14px; border-radius:2px; display:none; z-index:9; }
 #msg.error { background:var(--warn); }
+@media (max-width:900px) { #wrap { display:block; } #pv { position:static; height:80vh; border-left:none; border-top:1px solid var(--line); } }
 @media (max-width:700px) { main { padding:12px; } td.act { white-space:normal; } }
 </style>
 </head>
@@ -81,7 +90,10 @@ tr.put td { background:var(--soft); }
   <button id="reload" title="再読み込み">↻</button>
   <button id="settings" class="link">設定</button>
 </header>
-<main id="app" hidden></main>
+<div id="wrap">
+  <main id="app" hidden></main>
+  <section id="pv" hidden><div class="bar"><code id="pvName"></code><button id="pvClose">閉じる</button></div><div id="pvBody"></div></section>
+</div>
 <div id="login" hidden>
   <fieldset>
     <legend>公開</legend>
@@ -97,6 +109,7 @@ tr.put td { background:var(--soft); }
 </div>
 <input id="fileIn" type="file" hidden>
 <div id="msg"></div>
+<script src="/materials/mystyle.js"></script>
 <script>
 "use strict";
 // ---------- 設定 ----------
@@ -266,15 +279,16 @@ function viewSite() {
     h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
     for (const p of rows) {
       const st = staged.get(p), sha = S.site.files.get(p), rel = esc(p.slice(dir.length));
-      if (st?.del) { h += `<tr class="del"><td><code>${rel}</code></td>${metaCells(sha)}<td class="act"><button class="link" data-unstage="${esc(p)}">戻す</button></td></tr>`; continue; }
+      const name = `<button class="link" data-view="site|${esc(p)}"><code>${rel}</code></button>`;
+      if (st?.del) { h += `<tr class="del"><td>${name}</td>${metaCells(sha)}<td class="act"><button class="link" data-unstage="${esc(p)}">戻す</button></td></tr>`; continue; }
       if (st) {
         const t = isText(p) ? utf8(st.bytes) : null;
-        h += `<tr class="put"><td><code>${rel}</code> <span class="tag">${st.replace ? "差し替え" : "追加"}</span></td>`;
+        h += `<tr class="put"><td>${name} <span class="tag">${st.replace ? "差し替え" : "追加"}</span></td>`;
         h += t !== null ? `<td>${esc(macro(t, "title"))}</td><td>${esc(macro(t, "date"))}</td>` : `<td></td><td></td>`;
         h += `<td class="act"><button class="link" data-unstage="${esc(p)}">やめる</button></td></tr>`;
         continue;
       }
-      h += `<tr><td><code>${rel}</code></td>${isText(p) ? metaCells(sha) : `<td></td><td></td>`}<td class="act">`;
+      h += `<tr><td>${name}</td>${isText(p) ? metaCells(sha) : `<td></td><td></td>`}<td class="act">`;
       h += `<button data-replace="${esc(p)}">差し替え</button><button data-delete="${esc(p)}">削除</button>`;
       if (isText(p)) h += `<button data-to-drafts="${esc(p)}" ${S.drafts ? "" : "disabled"}>下書きへ</button>`;
       h += `</td></tr>`;
@@ -292,7 +306,7 @@ function viewDrafts() {
   if (!rows.length) return h + `<p class="mute">ありません</p>`;
   h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
   for (const p of rows) {
-    h += `<tr><td><code>${esc(p.slice(DRAFT_DIR.length))}</code></td>${metaCells(S.drafts.files.get(p))}`;
+    h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(p.slice(DRAFT_DIR.length))}</code></button></td>${metaCells(S.drafts.files.get(p))}`;
     h += `<td class="act"><select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button></td></tr>`;
   }
   return h + `</table>`;
@@ -399,11 +413,60 @@ function toDrafts(srcPath) {
   return move("site", srcPath, "drafts", DRAFT_DIR + base(srcPath));
 }
 
+// ---------- 内容の確認 ----------
+// .txt は公開ページと同じ変換（materials/mystyle.js の buildPage）で表示する。
+// 表示は sandbox の iframe（スクリプトは動くが、このページの localStorage には触れない）。
+// 図はリポジトリから読んで data: URL にする（下書きのリポジトリは非公開なので）。
+const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", svg: "image/svg+xml", webp: "image/webp" };
+const mimeOf = p => MIME[(p.split(".").pop() || "").toLowerCase()];
+let viewing = null;
+async function fileBytes(name, path) {
+  const st = name === "site" ? staged.get(path) : null;
+  if (st && !st.del) return st.bytes;
+  const sha = S[name]?.files.get(path);
+  return sha ? blob(name, sha) : null;
+}
+const dataUrl = (bytes, mime) => `data:${mime};base64,${bytesToB64(bytes)}`;
+async function view(name, path) {
+  viewing = name + "|" + path;
+  $("#pv").hidden = false; $("#pvName").textContent = `${REPOS[name].label}: ${path}`;
+  const body = $("#pvBody"); body.replaceChildren(); body.style.cssText = "flex:1;display:flex;flex-direction:column;min-height:0";
+  const bytes = await fileBytes(name, path);
+  if (viewing !== name + "|" + path) return;
+  if (!bytes) { body.innerHTML = `<p class="other mute">ありません</p>`; return; }
+  if (!isText(path)) {
+    const mime = mimeOf(path);
+    body.innerHTML = mime ? `<div class="other"><img src="${dataUrl(bytes, mime)}" alt=""></div>` : `<p class="other mute">表示できない形式です</p>`;
+    return;
+  }
+  const text = utf8(bytes);
+  if (text === null) { body.innerHTML = `<p class="other warn">UTF-8 ではありません</p>`; return; }
+  const doc = new DOMParser().parseFromString(Mystyle.buildPage(text.replace(/\r\n?/g, "\n")).html, "text/html");
+  for (const img of doc.querySelectorAll("img[src]")) {
+    const src = img.getAttribute("src");
+    if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith("/")) continue;
+    const p = resolve(path, src), mime = p && mimeOf(p);
+    const b = mime && await fileBytes(name, p).catch(() => null);
+    if (b) img.setAttribute("src", dataUrl(b, mime));
+  }
+  // 読み上げ（speech-worker）は sandbox の中では動かず、表示が終わらないので切る
+  const cfg = doc.getElementById("mathjax-config");
+  if (cfg) cfg.insertAdjacentHTML("afterend", "<script>MathJax.options = Object.assign(MathJax.options || {}, { menuOptions: { settings: { enrich: false, speech: false, braille: false, assistiveMml: false } } });<\/script>");
+  if (viewing !== name + "|" + path) return;
+  const frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.srcdoc = "<!doctype html>\n" + doc.documentElement.outerHTML;
+  body.append(frame);
+}
+function closeView() { viewing = null; $("#pv").hidden = true; $("#pvBody").replaceChildren(); }
+$("#pvClose").onclick = closeView;
+
 // ---------- 操作 ----------
 document.addEventListener("click", async ev => {
-  const t = ev.target.closest("button"); if (!t || t.closest("#login") || t.closest("header")) return;
+  const t = ev.target.closest("button"); if (!t || t.closest("#login") || t.closest("header") || t.closest("#pv")) return;
   const d = t.dataset;
   try {
+    if (d.view) { const i = d.view.indexOf("|"); return await view(d.view.slice(0, i), d.view.slice(i + 1)); }
     if (d.add) return await addFile(d.add);
     if (d.replace) return await replaceFile(d.replace);
     if (d.delete) { if (confirm(`「${base(d.delete)}」を削除しますか`)) { staged.set(d.delete, { del: true }); render(); } return; }
@@ -420,7 +483,7 @@ $("#settings").onclick = () => { if (staged.size && !confirm("保存していな
 window.addEventListener("beforeunload", e => { if (staged.size || busy) e.preventDefault(); });
 
 function showLogin(err) {
-  $("#app").hidden = true; $("#login").hidden = false; $("#loginErr").textContent = err;
+  closeView(); $("#app").hidden = true; $("#login").hidden = false; $("#loginErr").textContent = err;
   for (const n of Object.keys(REPOS)) { const c = conf(n); $(`#${n}Repo`).value = c.repo; $(`#${n}Token`).value = ""; $(`#${n}Token`).placeholder = c.token ? "保存済み" : ""; }
 }
 async function start() {
