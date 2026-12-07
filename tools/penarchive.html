@@ -97,8 +97,8 @@ tr.add td { background:var(--soft); }
 </main>
 <div id="login" hidden>
   <h2>PenArchive</h2>
-  <div class="row"><label class="mute">リポジトリ</label><input id="repoIn" placeholder="owner/repo"></div>
-  <div class="row"><label class="mute">トークン（fine-grained・Contents: Read and write）</label><input id="tokIn" type="password" autocomplete="off"></div>
+  <div class="row"><label class="mute">リポジトリ</label><input id="repoIn" placeholder="owner/repo" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
+  <div class="row"><label class="mute">トークン（fine-grained・Contents: Read and write）</label><input id="tokIn" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
   <div class="row"><button class="primary" id="go">開く</button> <span class="warn" id="loginErr"></span></div>
 </div>
 <div id="msg"></div>
