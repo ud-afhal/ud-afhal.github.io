@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- GitHubのトークンを扱うため、スクリプトはこのサイトのものだけ、通信先はサイトと api.github.com だけにする。 -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Chicken-generic over Rice</title>
 
   <!-- 変換処理・MathJax設定・ランタイムは mystyle.js に集約している。 -->
@@ -1418,6 +1420,10 @@
       ソースを保存
     </button>
 
+    <button id="githubSave" class="editor-button" type="button">
+      GitHubへ保存
+    </button>
+
     <button id="copySource" class="editor-button" type="button">
       ソースをコピー
     </button>
@@ -1479,12 +1485,79 @@
       >
         下書きを開く
       </button>
+
+      <label class="workspace-field workspace-drafts">
+        GitHubの下書き
+        <select id="githubSelect">
+          <option value="">未設定</option>
+        </select>
+      </label>
+
+      <button
+        id="githubOpen"
+        class="editor-button"
+        type="button"
+        disabled
+      >
+        GitHubから開く
+      </button>
+
+      <button
+        id="githubSettings"
+        class="editor-button"
+        type="button"
+        aria-controls="githubPanel"
+      >
+        設定
+      </button>
     </div>
+
+    <section
+      id="githubPanel"
+      class="workspace-recovery"
+      aria-label="GitHubの設定"
+      hidden
+    >
+      <div class="workspace-fields">
+        <label class="workspace-field">
+          リポジトリ
+          <input
+            id="githubRepo"
+            type="text"
+            placeholder="owner/repo"
+            autocomplete="off"
+            spellcheck="false"
+          >
+        </label>
+
+        <label class="workspace-field">
+          トークン（fine-grained・このリポジトリだけ・Contents: Read and write）
+          <input
+            id="githubToken"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+          >
+        </label>
+
+        <div class="workspace-actions">
+          <button id="githubApply" class="editor-button primary" type="button">
+            保存
+          </button>
+
+          <button id="githubForget" class="editor-button" type="button">
+            トークンを消す
+          </button>
+        </div>
+      </div>
+    </section>
 
     <div class="workspace-statuses">
       <p id="draftStatus" role="status" aria-live="polite">
         下書きを確認しています。
       </p>
+
+      <p id="githubStatus" role="status" aria-live="polite"></p>
 
       <p id="previewStatus" role="status" aria-live="polite">
         プレビューを準備しています。
@@ -1528,7 +1601,7 @@
 
     <p class="workspace-note">
       公開ページの表題・著者・更新日は <code>\title</code>・<code>\author</code>・<code>\date{YYYY-MM-DD}</code> から読み取ります。
-      下書きはこのブラウザー内にだけ保存されるので、ソースファイルも保存してください。
+      下書きはこのブラウザー内に自動保存されます。ほかの端末と共有するときは「GitHubへ保存」を使ってください。
     </p>
   </section>
 
@@ -1853,6 +1926,10 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
       // 下書きには保存しない。公開用HTMLは相対パスのまま出力する。
       const previewImages = new Map();
 
+      // 「図を読み込む」で選んだ画像ファイル（ファイル名 → File）。
+      // 「GitHubへ保存」のとき、ソースから参照されているものを一緒に保存する。
+      const localImageFiles = new Map();
+
       function resolvePreviewImage(path) {
         if (/^https?:\/\//i.test(path) || path.startsWith("/")) {
           return path;
@@ -2113,6 +2190,8 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           !draftState.recovery?.record;
 
         ui.keepCurrent.disabled = switchingSource;
+
+        updateGithubControls();
       }
 
       function updateDraftStatus() {
@@ -2165,6 +2244,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           );
         }
 
+        updateGithubStatus();
         updateUnloadGuard();
       }
 
@@ -3597,11 +3677,12 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           }
 
           previewImages.set(file.name, URL.createObjectURL(file));
+          localImageFiles.set(file.name, file);
         }
 
         setOperationStatus(
           `図を${files.length}件読み込みました（合計${previewImages.size}件）。` +
-          "ファイル名で照合し、プレビューにだけ使います。下書きには保存されません。",
+          "ファイル名で照合します。ブラウザー内の下書きには保存されず、「GitHubへ保存」でソースと一緒に保存されます。",
           "ok"
         );
 
@@ -4849,6 +4930,641 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
 
       twoColumns.addEventListener?.("change", syncPreviewHeight);
       syncPreviewHeight();
+
+      // ================================================================
+      // GitHub（下書き用リポジトリ）
+      // ================================================================
+      // 下書きを非公開リポジトリの drafts/ に保存する。保存は1回につき1コミット。
+      // リポジトリ名とトークンはこのブラウザーの localStorage にだけ置く。
+      // ブラウザー内の自動保存はこれまでどおりで、オフラインのときの置き場になる。
+
+      const GITHUB_REPO_KEY = "hp.drafts.repo";
+      const GITHUB_TOKEN_KEY = "hp.drafts.token";
+      const GITHUB_DIR = "drafts/";
+      const GITHUB_LINK_PREFIX = WORKSPACE_NAMESPACE + ":github:";
+
+      const githubUi = Object.freeze({
+        save: document.getElementById("githubSave"),
+        select: document.getElementById("githubSelect"),
+        open: document.getElementById("githubOpen"),
+        settings: document.getElementById("githubSettings"),
+        panel: document.getElementById("githubPanel"),
+        repo: document.getElementById("githubRepo"),
+        token: document.getElementById("githubToken"),
+        apply: document.getElementById("githubApply"),
+        forget: document.getElementById("githubForget"),
+        status: document.getElementById("githubStatus")
+      });
+
+      const githubState = {
+        busy: false,
+        branch: null,
+        listedAt: 0
+      };
+
+      function githubConfig() {
+        try {
+          return {
+            repo: localStorage.getItem(GITHUB_REPO_KEY) || "",
+            token: localStorage.getItem(GITHUB_TOKEN_KEY) || ""
+          };
+        } catch {
+          return { repo: "", token: "" };
+        }
+      }
+
+      function githubReady() {
+        const { repo, token } = githubConfig();
+        return Boolean(repo && token);
+      }
+
+      function encodePath(path) {
+        return path.split("/").map(encodeURIComponent).join("/");
+      }
+
+      async function githubApi(path, { method = "GET", body, accept } = {}) {
+        const { repo, token } = githubConfig();
+        let response;
+
+        try {
+          response = await fetch(
+            "https://api.github.com/repos/" + repo + path,
+            {
+              method,
+              cache: "no-store",
+              headers: {
+                Authorization: "Bearer " + token,
+                Accept: accept || "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                ...(body ? { "Content-Type": "application/json" } : {})
+              },
+              body: body ? JSON.stringify(body) : undefined
+            }
+          );
+        } catch {
+          const error = new Error(
+            "GitHubに接続できません。下書きはこのブラウザー内に保存されています。"
+          );
+          error.status = 0;
+          throw error;
+        }
+
+        if (!response.ok) {
+          const error = new Error(
+            response.status === 401
+              ? "トークンが無効です。"
+              : response.status === 403
+                ? "トークンにこのリポジトリへの書き込み権限がありません。"
+                : `GitHubのエラー（${response.status}）`
+          );
+          error.status = response.status;
+          throw error;
+        }
+
+        if (response.status === 204) {
+          return null;
+        }
+
+        return accept ? response.blob() : response.json();
+      }
+
+      async function githubBranch() {
+        if (!githubState.branch) {
+          githubState.branch = (await githubApi("")).default_branch;
+        }
+
+        return githubState.branch;
+      }
+
+      function bytesToBase64(bytes) {
+        let binary = "";
+
+        for (let index = 0; index < bytes.length; index += 0x8000) {
+          binary += String.fromCharCode.apply(
+            null,
+            bytes.subarray(index, index + 0x8000)
+          );
+        }
+
+        return btoa(binary);
+      }
+
+      function base64ToBytes(base64) {
+        const binary = atob(base64.replace(/\s/g, ""));
+        const bytes = new Uint8Array(binary.length);
+
+        for (let index = 0; index < binary.length; index++) {
+          bytes[index] = binary.charCodeAt(index);
+        }
+
+        return bytes;
+      }
+
+      // .txt からの相対パスを、リポジトリ内のパスにする。外に出るものは null。
+      function resolveRepoPath(baseFile, relative) {
+        const parts = baseFile.split("/").slice(0, -1);
+
+        for (const part of relative.split("/")) {
+          if (part === "" || part === ".") continue;
+
+          if (part === "..") {
+            if (parts.length === 0) return null;
+            parts.pop();
+          } else {
+            parts.push(part);
+          }
+        }
+
+        return parts.join("/") || null;
+      }
+
+      // ソースが参照している相対パスの画像。
+      function referencedImages(source) {
+        const found = new Set();
+        const pattern = /\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}/g;
+        let match;
+
+        while ((match = pattern.exec(source))) {
+          const path = match[1].trim();
+
+          if (path && !/^[a-z][a-z0-9+.-]*:/i.test(path) && !path.startsWith("/")) {
+            found.add(path);
+          }
+        }
+
+        return [...found];
+      }
+
+      // ---- ブラウザー内の下書きとGitHubのファイルの対応 ----
+
+      function githubLinkKey(id = draftState.id) {
+        return GITHUB_LINK_PREFIX + id;
+      }
+
+      function readGithubLink(id = draftState.id) {
+        try {
+          const raw = localStorage.getItem(githubLinkKey(id));
+          const link = raw ? JSON.parse(raw) : null;
+
+          return link && typeof link.path === "string" ? link : null;
+        } catch {
+          return null;
+        }
+      }
+
+      function writeGithubLink(link) {
+        try {
+          localStorage.setItem(githubLinkKey(), JSON.stringify(link));
+        } catch (error) {
+          console.warn("GitHubの保存情報を記録できませんでした。", error);
+        }
+      }
+
+      function updateGithubStatus() {
+        if (!githubUi.status) {
+          return;
+        }
+
+        if (!githubReady()) {
+          setStatus(githubUi.status, "GitHub：未設定");
+          return;
+        }
+
+        const link = readGithubLink();
+        const snapshot = currentSnapshot();
+
+        if (!link) {
+          setStatus(githubUi.status, "GitHub：未保存");
+        } else if (
+          link.path !== GITHUB_DIR + snapshot.name ||
+          link.source !== snapshot.source
+        ) {
+          setStatus(
+            githubUi.status,
+            `GitHub：${link.path} に保存していない変更があります。`,
+            "warning"
+          );
+        } else {
+          setStatus(
+            githubUi.status,
+            `GitHub：${link.path} に保存済み：${formatSavedTime(link.savedAt)}`,
+            "ok"
+          );
+        }
+      }
+
+      function updateGithubControls() {
+        if (!githubUi.save) {
+          return;
+        }
+
+        const ready = githubReady();
+        const locked = switchingSource || !draftState.ready || githubState.busy;
+
+        githubUi.save.disabled = locked || !ready;
+        githubUi.select.disabled = locked || !ready;
+        githubUi.open.disabled = locked || !ready || !githubUi.select.value;
+      }
+
+      // ---- 一覧 ----
+
+      async function refreshGithubList() {
+        const select = githubUi.select;
+        const previous = select.value;
+
+        select.replaceChildren(new Option(
+          githubReady() ? "読み込んでいます" : "未設定",
+          ""
+        ));
+
+        if (!githubReady()) {
+          updateGithubControls();
+          return;
+        }
+
+        try {
+          const branch = await githubBranch();
+          let entries = [];
+
+          try {
+            entries = await githubApi(
+              "/contents/" + encodePath(GITHUB_DIR.slice(0, -1)) +
+              "?ref=" + encodeURIComponent(branch)
+            );
+          } catch (error) {
+            if (error.status !== 404) throw error;
+          }
+
+          const names = entries
+            .filter((entry) => entry.type === "file" && /\.(?:tex|txt)$/i.test(entry.name))
+            .map((entry) => entry.name)
+            .sort((left, right) => left.localeCompare(right, "ja"));
+
+          select.replaceChildren(new Option(
+            names.length ? "GitHubの下書きを選択" : "下書きがありません",
+            ""
+          ));
+
+          for (const name of names) {
+            select.append(new Option(name, name));
+          }
+
+          if (names.includes(previous)) {
+            select.value = previous;
+          }
+
+          githubState.listedAt = Date.now();
+        } catch (error) {
+          select.replaceChildren(new Option("読み込めません", ""));
+          setOperationStatus(error.message, "error");
+        }
+
+        updateGithubControls();
+      }
+
+      // ---- 開く ----
+
+      async function loadGithubImages(sourcePath, source, branch) {
+        let loaded = 0;
+
+        for (const relative of referencedImages(source)) {
+          const path = resolveRepoPath(sourcePath, relative);
+          const name = relative.split("/").pop();
+
+          if (!path || localImageFiles.has(name)) continue;
+
+          try {
+            const blob = await githubApi(
+              "/contents/" + encodePath(path) + "?ref=" + encodeURIComponent(branch),
+              { accept: "application/vnd.github.raw" }
+            );
+            const previous = previewImages.get(name);
+
+            if (previous) URL.revokeObjectURL(previous);
+
+            previewImages.set(name, URL.createObjectURL(blob));
+            loaded++;
+          } catch (error) {
+            if (error.status !== 404) console.warn(error);
+          }
+        }
+
+        if (loaded) {
+          previewState.lastRendered = null;
+          requestPreview({ initial: true });
+        }
+
+        return loaded;
+      }
+
+      async function openGithubDraft() {
+        const name = githubUi.select.value;
+
+        if (!name) {
+          return;
+        }
+
+        githubState.busy = true;
+
+        await withSourceSwitch(async () => {
+          setOperationStatus("GitHubから読み込んでいます。");
+
+          const branch = await githubBranch();
+          const path = GITHUB_DIR + name;
+          const meta = await githubApi(
+            "/contents/" + encodePath(path) + "?ref=" + encodeURIComponent(branch)
+          );
+          const base64 = meta.content
+            ? meta.content
+            : (await githubApi("/git/blobs/" + meta.sha)).content;
+
+          let text;
+
+          try {
+            text = new TextDecoder("utf-8", { fatal: true })
+              .decode(base64ToBytes(base64));
+          } catch {
+            throw new Error("UTF-8のテキストとして読み込めませんでした。");
+          }
+
+          const snapshot = {
+            source: text.replace(/\r\n?/g, "\n"),
+            name: normalizeFilename(name)
+          };
+
+          if (!(await protectBeforeReplacement(snapshot))) {
+            setOperationStatus("読み込みを取り消しました。");
+            return;
+          }
+
+          activateNewDocument(snapshot);
+
+          writeGithubLink({
+            path,
+            sha: meta.sha,
+            source: snapshot.source,
+            savedAt: Date.now()
+          });
+
+          const images = await loadGithubImages(path, snapshot.source, branch);
+
+          setOperationStatus(
+            `GitHubの「${name}」を開きました。` +
+              (images ? `図${images}件も読み込みました。` : ""),
+            "ok"
+          );
+        });
+
+        githubState.busy = false;
+        updateControls();
+        updateDraftStatus();
+      }
+
+      // ---- 保存 ----
+
+      // 複数のファイルを1コミットで書く。head が進んでいたら失敗する（上書きしない）。
+      async function commitFiles(branch, headSha, files, message) {
+        const head = await githubApi("/git/commits/" + headSha);
+        const tree = [];
+
+        for (const file of files) {
+          const blob = await githubApi("/git/blobs", {
+            method: "POST",
+            body: { content: bytesToBase64(file.bytes), encoding: "base64" }
+          });
+
+          tree.push({ path: file.path, mode: "100644", type: "blob", sha: blob.sha });
+          file.sha = blob.sha;
+        }
+
+        const newTree = await githubApi("/git/trees", {
+          method: "POST",
+          body: { base_tree: head.tree.sha, tree }
+        });
+
+        const commit = await githubApi("/git/commits", {
+          method: "POST",
+          body: { message, tree: newTree.sha, parents: [headSha] }
+        });
+
+        await githubApi("/git/refs/heads/" + encodePath(branch), {
+          method: "PATCH",
+          body: { sha: commit.sha, force: false }
+        });
+      }
+
+      async function saveToGithub() {
+        if (!githubReady() || githubState.busy || switchingSource) {
+          return;
+        }
+
+        githubState.busy = true;
+        updateControls();
+        setOperationStatus("GitHubへ保存しています。");
+
+        try {
+          const snapshot = currentSnapshot();
+          const path = GITHUB_DIR + snapshot.name;
+          const link = readGithubLink();
+          const draftId = draftState.id;
+          const branch = await githubBranch();
+
+          let headSha = null;
+
+          try {
+            headSha = (await githubApi(
+              "/git/ref/heads/" + encodePath(branch)
+            )).object.sha;
+          } catch (error) {
+            // 空のリポジトリ（まだコミットがない）。
+            if (error.status !== 404 && error.status !== 409) throw error;
+          }
+
+          let remoteSha = null;
+
+          if (headSha) {
+            try {
+              remoteSha = (await githubApi(
+                "/contents/" + encodePath(path) + "?ref=" + headSha
+              )).sha;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+          }
+
+          const expected = link && link.path === path ? link.sha : null;
+
+          if (remoteSha && remoteSha !== expected) {
+            if (!window.confirm(
+              expected
+                ? `GitHubの「${path}」は、開いたあとにほかの場所で更新されています。上書きしますか？`
+                : `GitHubに「${path}」がすでにあります。上書きしますか？`
+            )) {
+              setOperationStatus("GitHubへの保存を取り消しました。");
+              return;
+            }
+          } else if (!remoteSha && expected) {
+            if (!window.confirm(
+              `GitHubの「${path}」は削除されています（公開へ移した可能性があります）。新しく保存しますか？`
+            )) {
+              setOperationStatus("GitHubへの保存を取り消しました。");
+              return;
+            }
+          }
+
+          const text = new TextEncoder().encode(snapshot.source);
+          const files = [{ path, bytes: text }];
+          const uploaded = [];
+
+          for (const relative of referencedImages(snapshot.source)) {
+            const name = relative.split("/").pop();
+            const file = localImageFiles.get(name);
+            const imagePath = resolveRepoPath(path, relative);
+
+            if (file && imagePath) {
+              files.push({
+                path: imagePath,
+                bytes: new Uint8Array(await file.arrayBuffer())
+              });
+              uploaded.push(name);
+            }
+          }
+
+          const message = `下書き: ${snapshot.name}`;
+          let sha;
+
+          if (files.length === 1 || !headSha) {
+            // 1ファイル、または空のリポジトリへの最初の保存。
+            const result = await githubApi("/contents/" + encodePath(path), {
+              method: "PUT",
+              body: {
+                message,
+                content: bytesToBase64(text),
+                ...(headSha ? { branch } : {}),
+                ...(remoteSha ? { sha: remoteSha } : {})
+              }
+            });
+
+            sha = result.content.sha;
+
+            if (files.length > 1) {
+              headSha = result.commit.sha;
+              await commitFiles(branch, headSha, files.slice(1), message + "（図）");
+            }
+          } else {
+            await commitFiles(branch, headSha, files, message);
+            sha = files[0].sha;
+          }
+
+          for (const name of uploaded) {
+            localImageFiles.delete(name);
+          }
+
+          if (draftState.id === draftId) {
+            writeGithubLink({
+              path,
+              sha,
+              source: snapshot.source,
+              savedAt: Date.now()
+            });
+          }
+
+          setOperationStatus(
+            `GitHubの「${path}」に保存しました。` +
+              (uploaded.length ? `図${uploaded.length}件も保存しました。` : ""),
+            "ok"
+          );
+
+          void refreshGithubList();
+        } catch (error) {
+          console.error(error);
+
+          setOperationStatus(
+            "GitHubへ保存できませんでした：" +
+              (error.status === 409 || error.status === 422
+                ? "保存中にほかの場所で更新されました。もう一度保存してください。"
+                : error.message),
+            "error"
+          );
+        } finally {
+          githubState.busy = false;
+          updateControls();
+          updateDraftStatus();
+        }
+      }
+
+      // ---- 設定 ----
+
+      githubUi.settings.addEventListener("click", () => {
+        const { repo, token } = githubConfig();
+
+        githubUi.panel.hidden = !githubUi.panel.hidden;
+        githubUi.repo.value = repo;
+        githubUi.token.value = "";
+        githubUi.token.placeholder = token ? "保存済み" : "";
+      });
+
+      githubUi.apply.addEventListener("click", () => {
+        const repo = githubUi.repo.value.trim();
+        const token = githubUi.token.value.trim();
+
+        if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+          setOperationStatus("リポジトリは owner/repo の形で入力してください。", "error");
+          return;
+        }
+
+        try {
+          localStorage.setItem(GITHUB_REPO_KEY, repo);
+          if (token) localStorage.setItem(GITHUB_TOKEN_KEY, token);
+        } catch {
+          setOperationStatus("設定を保存できませんでした。", "error");
+          return;
+        }
+
+        githubState.branch = null;
+        githubUi.token.value = "";
+        githubUi.panel.hidden = true;
+
+        updateDraftStatus();
+        void refreshGithubList();
+      });
+
+      githubUi.forget.addEventListener("click", () => {
+        try {
+          localStorage.removeItem(GITHUB_TOKEN_KEY);
+        } catch {}
+
+        githubUi.token.placeholder = "";
+        updateDraftStatus();
+        void refreshGithubList();
+      });
+
+      githubUi.save.addEventListener("click", () => {
+        void saveToGithub();
+      });
+
+      githubUi.select.addEventListener("change", updateGithubControls);
+
+      githubUi.open.addEventListener("click", () => {
+        void openGithubDraft();
+      });
+
+      sourceElement.addEventListener("input", updateGithubStatus);
+      ui.filename.addEventListener("input", updateGithubStatus);
+
+      // ほかの端末で保存したものが一覧に出るよう、タブに戻ったときに読み直す。
+      document.addEventListener("visibilitychange", () => {
+        if (
+          document.visibilityState === "visible" &&
+          githubReady() &&
+          !githubState.busy &&
+          Date.now() - githubState.listedAt > 60000
+        ) {
+          void refreshGithubList();
+        }
+      });
+
+      void refreshGithubList();
 
       initializeWorkspace();
     })();
