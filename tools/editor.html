@@ -755,7 +755,6 @@
 
     .editor-toolbar .editor-logo-link {
       display: block;
-      margin-right: auto;
       flex-shrink: 0;
     }
 
@@ -1404,6 +1403,24 @@
         overflow: visible !important;
       }
     }
+
+    /* 操作ボタン（アプリ風。2026-12-08） */
+    .toolbar-grow { flex: 1; }
+    .editor-site-nav { padding: 0; }
+    .editor-button {
+      min-height: 36px; padding: 7px 14px; border: none; border-radius: 9px;
+      background: #e5f0ff; color: #007aff; font-size: 15px; font-weight: 500;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+    }
+    .editor-button.primary { border: none; background: #007aff; color: #fff; }
+    .editor-button:focus-visible { outline-color: #007aff; }
+    .toolbar-more { position: relative; }
+    .toolbar-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 220px; padding: 5px;
+      background: #fff; border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+    .toolbar-menu[hidden] { display: none; }
+    .toolbar-menu .editor-button { display: block; width: 100%; text-align: left; background: none; color: #1c1c1e; font-weight: 400; border-radius: 7px; }
+    .toolbar-menu .editor-button:hover { background: #ececf1; filter: none; }
+    .toolbar-menu hr { border: none; border-top: 1px solid #d8d8dc; margin: 4px 6px; }
   </style>
 </head>
 
@@ -1416,38 +1433,25 @@
         class="editor-logo"
       >
     </a>
+    <nav class="site-nav editor-site-nav" aria-label="メインナビゲーション"><a href="/">ホーム</a><a href="/materials.html">資料</a><a href="/updates.html">更新履歴</a><a href="/about.html">このサイトについて</a><a href="/links.html">リンク</a></nav>
+    <span class="toolbar-grow"></span>
 
     <button id="githubSave" class="editor-button primary" type="button">
       GitHubへ保存
     </button>
 
-    <span class="toolbar-separator" aria-hidden="true"></span>
-
-    <button id="openSource" class="editor-button" type="button">
-      ソースを開く
-    </button>
-
-    <button id="saveSource" class="editor-button" type="button">
-      ソースを保存
-    </button>
-
-    <button id="copySource" class="editor-button" type="button">
-      ソースをコピー
-    </button>
-
-    <button id="openImages" class="editor-button" type="button">
-      図を読み込む
-    </button>
-
-    <span class="toolbar-separator" aria-hidden="true"></span>
-
-    <button id="publicDownload" class="editor-button" type="button">
-      公開用HTMLを生成
-    </button>
-
-    <button id="cssDownload" class="editor-button" type="button">
-      共通CSSを保存
-    </button>
+    <div class="toolbar-more">
+      <button id="toolbarMore" class="editor-button" type="button" aria-haspopup="true" aria-expanded="false" title="その他">…</button>
+      <div class="toolbar-menu" id="toolbarMenu" hidden>
+        <button id="openSource" class="editor-button" type="button">ソースを開く</button>
+        <button id="saveSource" class="editor-button" type="button">ソースを保存</button>
+        <button id="copySource" class="editor-button" type="button">ソースをコピー</button>
+        <button id="openImages" class="editor-button" type="button">図を読み込む</button>
+        <hr>
+        <button id="publicDownload" class="editor-button" type="button">公開用HTMLを生成</button>
+        <button id="cssDownload" class="editor-button" type="button">共通CSSを保存</button>
+      </div>
+    </div>
 
     <input
       id="sourceFile"
@@ -5636,5 +5640,16 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
       initializeWorkspace();
     })();
   </script>
+<script>
+  // 「…」メニュー: 開閉と、項目を押したら閉じる
+  (() => {
+    const more = document.getElementById("toolbarMore"), menu = document.getElementById("toolbarMenu");
+    const close = () => { menu.hidden = true; more.setAttribute("aria-expanded", "false"); };
+    more.addEventListener("click", e => { e.stopPropagation(); menu.hidden = !menu.hidden; more.setAttribute("aria-expanded", String(!menu.hidden)); });
+    menu.addEventListener("click", e => { if (e.target.closest("button")) close(); });
+    document.addEventListener("click", e => { if (!e.target.closest(".toolbar-more")) close(); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  })();
+</script>
 </body>
 </html>

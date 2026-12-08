@@ -13,13 +13,13 @@
   リポジトリ名とトークンはページに含めない。開いた人のブラウザーの localStorage にだけ置く。
   トークンは2つ（どちらも fine-grained・そのリポジトリだけ・Contents: Read and write）:
     公開用  hp.site.*   … このサイトのリポジトリ
-    下書き用 hp.drafts.* … 下書きのリポジトリ（materials/editor.html と共用）
+    下書き用 hp.drafts.* … 下書きのリポジトリ（tools/editor.html と共用）
   公開側は追加だけ（差し替え・削除はしない。外すときは「下書きへ」）。追加はためておき、「保存」で1コミットにする。
   下書き側の追加・差し替え・ゴミ箱へ・戻すは、その場で1コミットずつ。
   移動は2つのリポジトリにまたがるので、移す先に書いてから（1コミット）、元を消す（1コミット）。
 -->
 <style>
-/* ホームページ（ud-afhal.org）の style.css・materials/editor.html に合わせる。単体でも開けるように中に書く */
+/* ホームページ（ud-afhal.org）の style.css に合わせる。単体でも開けるように中に書く */
 :root { --bg:#f5eded; --fg:#202020; --line:#8d8585; --soft:#faf7f7; --mute:#555; --acc:#0000ee; --visited:#a00000; --warn:#a00000; }
 * { box-sizing:border-box; }
 body { margin:0; font:16px/1.55 Arial, "Yu Gothic", "Meiryo", sans-serif; color:var(--fg); background:var(--bg); }
