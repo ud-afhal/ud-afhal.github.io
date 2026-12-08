@@ -281,9 +281,14 @@ class PenLink {
     this.device = device || await this.step("ペンの選択", () => navigator.bluetooth.requestDevice(IOS
       ? { acceptAllDevices: true, optionalServices }
       : { filters: [{ namePrefix: "Neosmartpen" }, { services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices }));
-    this.device.addEventListener?.("gattserverdisconnected", () => { this.closed = true; this.emit({ type: "disconnected" }); this.fail(new Error("ペンとの接続が切れました")); });
-    this.log(`ペン「${this.device.name || "名前なし"}」につなぎます`);
-    const server = await this.step("接続", () => this.device.gatt.connect());
+    // 同じ機器を次の取り込みでも使うので、切断の知らせは disconnect() で外す
+    this.onGone = () => { this.closed = true; this.emit({ type: "disconnected" }); this.fail(new Error("ペンとの接続が切れました")); };
+    this.device.addEventListener?.("gattserverdisconnected", this.onGone);
+    this.log(`ペン「${this.device.name || "名前なし"}」につなぎます${device ? "（前に選んだペン）" : ""}`);
+    // 前に選んだペンは、寝ている・離れているとつながらないまま待ち続けることがあるので、時間を区切る
+    const server = await this.step("接続", () => device
+      ? Promise.race([this.device.gatt.connect(), new Promise((_, rej) => setTimeout(() => rej(new Error("ペンが見つかりません（ペン先を押して起こしてください）")), 15000))])
+      : this.device.gatt.connect());
     // SDK と同じく 128 bit のサービスを先に探し、なければ 16 bit（M1+ は 16 bit）
     const [n, w] = await this.step("サービスの取得", async () => {
       let svc = null;
@@ -367,7 +372,20 @@ class PenLink {
   }
   // リアルタイム送信（UsingNote、0x11）は頼まない。頼むとペンは接続中の筆跡を本体に残さずに送ってくるが、
   // 頼まなければ接続中に書いた筆跡も本体に残る（2026-12-09 に実機で確認）。このページは本体から取り込むだけにする
-  disconnect() { try { if (this.device?.gatt?.connected) this.device.gatt.disconnect(); } catch {} this.closed = true; }
+  disconnect() {
+    // つなぎかけ（時間切れ）も止めるため、connected でなくても呼ぶ
+    try { this.device?.gatt?.disconnect(); } catch {}
+    try { if (this.onGone) this.device?.removeEventListener?.("gattserverdisconnected", this.onGone); } catch {}
+    this.closed = true;
+  }
+  /** このサイトに前に許可したペン（getDevices。Chrome は設定で有効にしたときだけ、Bluefy は 3.0 から）。なければ null */
+  static async remembered(preferId) {
+    try {
+      if (typeof navigator.bluetooth?.getDevices !== "function") return null;
+      const all = await navigator.bluetooth.getDevices();
+      return all.find(d => preferId && d.id === preferId) || all.find(d => /^Neosmartpen/i.test(d.name || "")) || null;
+    } catch { return null; }
+  }
 
   // --- 内部 ---
   send(bytes) {
@@ -406,7 +424,13 @@ const PENDING_KEY = "pa.pen.pending";   // 保存が済んでいない受信分�
 const PIN_KEY = "pa.pen.pin";            // 覚えた PIN（端末の ID → PIN）
 const MIN_REMAINING = 3;                  // 誤りの残りがこれより少ないときは PIN を送らない
 let host = null;
-const ui = { phase: "idle", log: [], progress: null, result: null, error: "", link: null, pinAsk: null, available: null };
+const ui = { phase: "idle", log: [], progress: null, result: null, error: "", link: null, pinAsk: null, available: null, known: null };
+const LAST_PEN_KEY = "pa.pen.last";
+/** 前に選んだペンを探しておく（押したときにすぐつなぎ始められるように、先に済ませる） */
+async function findKnown() {
+  let last = null; try { last = localStorage.getItem(LAST_PEN_KEY); } catch {}
+  ui.known = await PenLink.remembered(last); refresh();
+}
 
 const escH = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 function log(t) { ui.log.push(`${new Date().toLocaleTimeString()} ${t}`); if (ui.log.length > 200) ui.log.shift(); refresh(); }
@@ -430,12 +454,14 @@ function view() {
       + `iPad・iPhone の Safari や Chrome、Mac の Safari、Firefox では使えません。iPad では、これまでどおりアプリで取り込んでください。</div></div>`;
   }
   h += `<p class="mute">ペン先を押してペンを起こし、「ペンを選んで取り込む」を押して、一覧から「Neosmartpen」を選びます（登録は要りません。${IOS ? "iPad・iPhone では近くの機器がすべて出るので、スクロールして探してください。" : ""}）。`
+    + `一度選んだペンは、ブラウザが覚えていれば次から「取り込む」だけでつながります。`
     + `ペン本体に残っている筆跡を受け取って保存し、接続を切ります。ペン本体のデータは消さず、取り込み済みの筆跡は加えません。このページにつないでいる間に書いた筆跡もペン本体に残るので、次の取り込みで入ります。`
     + `iPad のアプリがペンにつながっていると一覧に出ません。終わるまでこのページを開いたままにしてください。</p>`;
   if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
   h += `<div class="bar" style="margin:10px 0">`;
   const busy = !["idle", "done", "error"].includes(ui.phase);
-  h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button>`;
+  if (ui.known) h += `<button class="primary" data-pen-act="importKnown" ${busy ? "disabled" : ""}>取り込む（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選び直す</button>`;
+  else h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button>`;
   if (busy && ui.link) h += ` <button data-pen-act="stop">中止</button>`;
   if (pend && !busy) h += ` <button data-pen-act="retry">控えの ${pend.strokes.length} 画を保存し直す</button> <button class="danger" data-pen-act="drop">控えを捨てる</button>`;
   h += `</div>`;
@@ -483,17 +509,18 @@ async function authorize(link, s) {
   }
   log("PIN が通りました");
 }
-async function runImport() {
+async function runImport(known = null) {
   if (running) return;   // 連打で選択画面を何度も開かない
   running = true;
   const link = new PenLink(log); ui.link = link;
   link.onEvent = e => { if (e.type === "disconnected") log("ペンとの接続が切れました"); };
   // ブラウザの選択画面は、押した操作の中ですぐ呼ばないと開かない・すぐ閉じることがある（iOS の Bluefy など）。
   // 画面の書き換えより先に、ペンの選択を始める
-  const connecting = link.connect();
+  const connecting = link.connect(known);
   ui.error = ""; ui.result = null; ui.progress = null; ui.phase = "connecting"; refresh();
   try {
     let s = await connecting;
+    try { localStorage.setItem(LAST_PEN_KEY, link.device.id); } catch {}
     await authorize(link, s);
     ui.phase = "fetching"; refresh();
     const got = await link.fetchOffline(p => { ui.progress = p; refresh(); });
@@ -510,9 +537,10 @@ async function runImport() {
   } catch (e) {
     link.disconnect();
     ui.phase = "error";
-    ui.error = e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧に出ないときは、ペン先を押してペンを起こし、iPad のアプリなどほかの機器につながっていないかを確かめてください。" : describeError(e);
+    ui.error = known ? `前に選んだペンにつながりませんでした: ${describeError(e)}。ペン先を押して起こしてからもう一度押すか、「ペンを選び直す」を押してください。`
+      : e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧に出ないときは、ペン先を押してペンを起こし、iPad のアプリなどほかの機器につながっていないかを確かめてください。" : describeError(e);
     log("中断: " + ui.error);
-  } finally { running = false; ui.link = null; ui.pinAsk = null; refresh(); }
+  } finally { running = false; ui.link = null; ui.pinAsk = null; refresh(); findKnown(); }
 }
 let pinResolve = null, pinReject = null;
 function askPin(remaining) {
@@ -571,6 +599,7 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
   const b = e.target.closest?.("[data-pen-act]"); if (!b || !host) return;
   const a = b.dataset.penAct;
   if (a === "import") runImport();
+  else if (a === "importKnown") runImport(ui.known);
   else if (a === "stop") { if (pinReject) { pinReject(new Error("やめました")); pinReject = pinResolve = null; } ui.link?.disconnect(); ui.link?.fail(new Error("中止しました")); }
   else if (a === "pin") {
     const pin = document.getElementById("penPin")?.value.trim() || "";
@@ -593,6 +622,7 @@ function install(h) {
   host = h;
   if (!supported) return false;
   navigator.bluetooth.getAvailability?.().then(v => { ui.available = !!v; refresh(); }).catch(() => {});
+  findKnown();
   return true;
 }
 function render(v) { v.innerHTML = view(); }
