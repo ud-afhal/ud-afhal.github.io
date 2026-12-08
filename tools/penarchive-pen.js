@@ -33,6 +33,7 @@ const CMD = {
   RES_VERSION_INFO: 0x81, RES_COMPARE_PWD: 0x82, RES_PEN_STATE: 0x84,
   RES1_OFFLINE_NOTE_LIST: 0xa1, RES1_OFFLINE_DATA_INFO: 0xa3, RES2_OFFLINE_DATA: 0xa4,
   REQ_DEL_OFFLINE_DATA_NOTE: 0x25, RES_DEL_OFFLINE_DATA_NOTE: 0xa5,
+  SET_PEN_STATE: 0x05, RES_SET_PEN_STATE: 0x85, SET_NOTE_LIST: 0x11, RES_SET_NOTE_LIST: 0x91,
 };
 
 // ---------- バイト列 ----------
@@ -91,7 +92,7 @@ function parseSetting(d) {
   if (d.length < 64) return null;
   const b = d[20] & 0x7f;
   return { lock: d[0] === 1, maxRetry: d[1], retry: d[2], maxPressure: u16(d, 13), memoryUsed: d[15],
-    charging: (d[20] >> 7) === 1, battery: b > 100 ? Math.max(0, b - 128) : b, offlineSave: d[21] === 1, offlineRaw: d[21], localName: str(d, 25, 41) };
+    autoPowerOff: u16(d, 11), beep: d[18], charging: (d[20] >> 7) === 1, battery: b > 100 ? Math.max(0, b - 128) : b, offlineSave: d[21] === 1, offlineRaw: d[21], localName: str(d, 25, 41) };
 }
 function parseNoteList(d) {
   const notes = [];
@@ -396,8 +397,24 @@ class PenLink {
     for (let i = 0; i < n && 1 + i * 4 + 4 <= d.length; i++) out.push(u32(d, 1 + i * 4));
     return out;
   }
-  // リアルタイム送信（UsingNote、0x11）は頼まない。頼むとペンは接続中の筆跡を本体に残さずに送ってくるが、
-  // 頼まなければ接続中に書いた筆跡も本体に残る（2026-12-09 に実機で確認）。このページは本体から取り込むだけにする
+  // リアルタイム送信（UsingNote、0x11）は、受信テストと較正のときだけ頼む。頼むとペンは接続中の筆跡を本体に残さずに送ってくる
+  // （頼まなければ本体に残る。2026-12-09 に実機で確認）。受信テスト・較正の筆跡はライブラリに入れないのでそれでよいが、
+  // ページが裏に回ると受け取れずに失われるので、裏に回ったら・ほかのタブへ移ったら・しばらく書かなければ切断する
+  /** リアルタイム送信を頼む（UsingNoteAll） */
+  async requestRealtime() {
+    this.send([CMD.SET_NOTE_LIST, ...le16(2), 0xff, 0xff]);
+    const p = await this.wait(q => q[0] === CMD.RES_SET_NOTE_LIST, WATCHDOG_MS);
+    if (p[1] !== 0) throw new Error("ペンがリアルタイム送信を受け付けませんでした");
+    this.realtime = true;
+  }
+  /** ペンの設定を変える（SET_PEN_STATE 0x05。type は PenSetupType）。変えたあとの設定を読み直して返す */
+  async setPenState(type, value) {
+    this.send([CMD.SET_PEN_STATE, ...le16(1 + value.length), type, ...value]);
+    const p = await this.wait(q => q[0] === CMD.RES_SET_PEN_STATE, WATCHDOG_MS);
+    if (p[1] !== 0) throw new Error("ペンが設定の変更を受け付けませんでした");
+    this.send(req.setting());
+    return await this.readSetting();
+  }
   /** 前に選んだペンにつなぎ直す。ブラウザを開き直したあとは、電波（広告）を一度受けないとつながらないことがあるので、
    *  まずそのままつなぎ、だめなら watchAdvertisements で広告を待ってからもう一度つなぐ。どちらも時間を区切る */
   async reconnect() {
@@ -451,6 +468,7 @@ class PenLink {
     if (!p.length) return;
     if (p[0] === CMD.EVENT_POWER_OFF) { this.emit({ type: "poweroff" }); this.fail(new Error("ペンの電源が切れました")); return; }
     if (p[0] === CMD.EVENT_BATT_ALARM) { this.emit({ type: "battery", level: p[3] }); return; }
+    if (RT_EVENTS.has(p[0])) { this.realtimePacket(p[0], p.slice(3, 3 + u16(p, 1))); return; }
     const i = this.waiters.findIndex(w => w.match(p));
     if (i >= 0) { const w = this.waiters.splice(i, 1)[0]; clearTimeout(w.timer); w.resolve(p); }
     // 待っていないパケットは捨てる
@@ -464,7 +482,32 @@ class PenLink {
     });
   }
   fail(err) { const ws = this.waiters.splice(0); for (const w of ws) { clearTimeout(w.timer); w.reject(err); } }
+  /** リアルタイムの点を線にまとめる（PenCommParser の EVENT_* と PenSession.handleDot）。線ができたら { type: "stroke" } を出す */
+  realtimePacket(cmd, d) {
+    const rt = this.rt || (this.rt = { page: null, down: false, t: 0, cur: null });
+    const finish = () => { if (rt.cur?.x.length) this.emit({ type: "stroke", stroke: rt.cur }); rt.cur = null; };
+    if (cmd === 0x69 || cmd === 0x63) {            // 書き始め（0x63 は先頭が 0 = 下ろした、1 = 上げた）
+      if (d.length < 14) return;
+      if (cmd === 0x63 && d[0] === 1) { finish(); return; }
+      finish(); rt.down = true; rt.t = u64(d, 1);
+    } else if (cmd === 0x6a) {                     // 書き終わり
+      finish();
+    } else if (cmd === 0x6b || cmd === 0x64) {     // ページが変わった
+      const q = d.length >= 13 && cmd === 0x6b ? d.slice(1) : d;
+      if (q.length < 12) return;
+      if (rt.cur) { finish(); rt.down = true; }
+      rt.page = { section: q[3], owner: u32(q, 0) & 0x00ffffff, book: u32(q, 4), page: u32(q, 8) };
+    } else if (cmd === 0x6c || cmd === 0x65) {     // 点
+      const q = d.length >= 14 ? d.slice(1) : d;
+      if (q.length < 13 || !rt.page) return;
+      rt.t += q[0];
+      if (rt.down || !rt.cur) { finish(); rt.cur = { page: { ...rt.page }, x: [], y: [], force: [], time: [] }; rt.down = false; }
+      rt.cur.x.push(u16(q, 3) + q[7] * 0.01); rt.cur.y.push(u16(q, 5) + q[8] * 0.01);
+      rt.cur.force.push(u16(q, 1) / this.maxForce); rt.cur.time.push(rt.t);
+    }
+  }
 }
+const RT_EVENTS = new Set([0x63, 0x64, 0x65, 0x69, 0x6a, 0x6b, 0x6c]);
 
 // ---------- 画面（penarchive.html のタブ「ペン」） ----------
 const PENDING_KEY = "pa.pen.pending";   // 保存が済んでいない受信分（このブラウザの控え）
@@ -503,24 +546,20 @@ function view() {
   let h = `<h2>ペンから取り込む</h2>`;
   if (!supported) {
     return h + `<div class="status"><b>このブラウザでは使えません</b><div class="mute" style="font-size:14px;margin-top:4px">`
-      + `ペンとの通信（Web Bluetooth）に対応したブラウザが要ります。使えるのは、Mac・Windows・Android の Chrome または Edge、iPhone・iPad では Bluefy などの Web Bluetooth 対応ブラウザです。`
-      + `iPad・iPhone の Safari や Chrome、Mac の Safari、Firefox では使えません。iPad では、これまでどおりアプリで取り込んでください。</div></div>`;
+      + `Chrome・Edge（Mac・Windows・Android）か、iPad・iPhone では Bluefy で開いてください。</div></div>`;
   }
-  h += `<p class="mute">ペン先を押してペンを起こし、「ペンを選んで取り込む」を押して、一覧から「Neosmartpen」を選びます（登録は要りません。${IOS ? "iPad・iPhone では近くの機器がすべて出るので、スクロールして探してください。" : ""}）。`
-    + `一度選んだペンは、ブラウザが覚えていれば次から「取り込む」だけでつながります。`
-    + `ペン本体に残っている筆跡を受け取って保存し、接続を切ります。ペン本体のデータは消さず、取り込み済みの筆跡は加えません。このページにつないでいる間に書いた筆跡もペン本体に残るので、次の取り込みで入ります。`
-    + `iPad のアプリがペンにつながっていると一覧に出ません。終わるまでこのページを開いたままにしてください。</p>`;
-  if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
+  if (IOS) h += `<p class="mute">一覧に近くの機器がすべて出るので、「Neosmartpen」を探して選んでください。</p>`;
+  if (ui.available === false) h += `<p class="warn">Bluetooth が使えません（切れているか、許可されていません）。</p>`;
   h += `<div class="bar" style="margin:10px 0">`;
-  const busy = !["idle", "done", "error"].includes(ui.phase);
+  const busy = !["idle", "done", "error"].includes(ui.phase) || !!live.link;
   if (ui.known && knownFirst()) h += `<button class="primary" data-pen-act="importKnown" ${busy ? "disabled" : ""}>取り込む（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選び直す</button>`;
   else if (ui.known) h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button> <button data-pen-act="importKnown" ${busy ? "disabled" : ""}>前のペン（${escH(ui.known.name || "名前なし")}）で試す</button>`;
   else h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button>`;
-  if (busy && ui.link) h += ` <button data-pen-act="stop">中止</button>`;
+  if (busy && ui.link && !live.link) h += ` <button data-pen-act="stop">中止</button>`;
   if (pend && !busy) h += ` <button data-pen-act="retry">控えの ${pend.strokes.length} 画を保存し直す</button> <button class="danger" data-pen-act="drop">控えを捨てる</button>`;
   h += `</div>`;
   const s = ui.link?.setting;
-  if (s && busy) h += `<p class="mute">電池 ${s.battery}%${s.charging ? "（充電中）" : ""}・ペンのメモリ ${s.memoryUsed}% 使用</p>`;
+  if (s && busy && !live.link) h += `<p class="mute">電池 ${s.battery}%${s.charging ? "（充電中）" : ""}・ペンのメモリ ${s.memoryUsed}% 使用</p>`;
   const label = { connecting: "ペンにつないでいます…", pin: "PIN を入れてください", fetching: "受信中…", saving: "保存中…", clearing: "ノートごとに、取り込み済みか確かめてから消しています…" }[ui.phase];
   if (label) h += `<p><b>${label}</b></p>`;
   if ((ui.phase === "fetching" || ui.phase === "clearing") && ui.progress) { const p = ui.progress; h += `<p>ノート ${p.note} / ${p.notes}・${p.pct}%・${p.strokes} 画</p><progress max="100" value="${p.pct}" style="width:100%"></progress>`; }
@@ -528,12 +567,12 @@ function view() {
     const a = ui.pinAsk;
     h += `<div class="status"><div class="row">PIN（ペンに設定した 4 桁）: <input id="penPin" type="password" inputmode="numeric" autocomplete="off" size="8"> `
       + `<label class="mute"><input type="checkbox" id="penPinKeep"> このブラウザに覚える</label> <button class="primary" data-pen-act="pin">送る</button> <button data-pen-act="stop">やめる</button></div>`
-      + `<div class="mute" style="font-size:13px">誤りの残り ${a.remaining} 回（誤りが続くとペンが初期化されます。残りが ${MIN_REMAINING} 回を切ったら、このページからは送りません）</div></div>`;
+      + `<div class="mute" style="font-size:13px">誤りの残り ${a.remaining} 回（誤りが続くとペンが初期化されます）</div></div>`;
   }
   if (ui.error) h += `<p class="warn">${escH(ui.error)}</p>`;
   if (ui.result) {
     const r = ui.result;
-    h += `<div class="status"><b>${r.batch ? `${r.added} 画を加えました（raw/${escH(r.name)}.json）` : r.received ? "新しい筆跡はありませんでした（すべて取り込み済み）" : "ペンとの通信はできました。取り込む筆跡はありませんでした"}</b>`
+    h += `<div class="status"><b>${r.batch ? `${r.added} 画を加えました（raw/${escH(r.name)}.json）` : r.received ? "新しい筆跡はありませんでした（すべて取り込み済み）" : "ペンに筆跡はありませんでした"}</b>`
       + `<div class="mute" style="font-size:13px">受け取った ${r.received} 画・取り込み済み ${r.duplicates} 画`
       + (r.misread ? `・読み誤り ${r.misread} 画` : "") + (r.testSheet ? `・試験用紙 ${r.testSheet} 画` : "")
       + (r.clockCorrected ? `・ペン時計を補正 ${r.clockCorrected} 画` : "") + `</div>`
@@ -545,16 +584,15 @@ function view() {
       + (c.kept.length ? `<div class="mute" style="font-size:13px">残したノート ${c.kept.length} 冊: ${c.kept.map(k => `${escH(k.id)}（${escH(k.why)}）`).join("、")}</div>` : "") + `</div>`;
   }
   h += clearView(busy);
+  h += liveView(busy);
   if (ui.log.length) h += `<details class="more"><summary>通信の記録</summary><pre style="font-size:12px;white-space:pre-wrap">${escH(ui.log.join("\n"))}</pre></details>`;
   return h;
 }
 
 /** 「ペンを空にする」の欄。押し間違えないよう、開いて、もう一度押す 2 段にする */
 function clearView(busy) {
-  let h = `<details class="more" data-pen-clear ${ui.clearAsk ? "open" : ""}><summary>ペンを空にする（取り込み済みのノートを消す）</summary>`
-    + `<p class="mute">ペン本体のノートを 1 冊ずつ受け取り直し、その筆跡がすべてライブラリ（GitHub）にあると確かめた直後に、そのノートを消します。`
-    + `まだ取り込まれていない筆跡が 1 画でもあるノートは消さずに残します（あとで取り込んでから、もう一度押してください）。読み誤り・試験用紙の画は取り込まないので、ノートと一緒に消えます。`
-    + `消している間はペンで書かないでください（確かめてから消すまでのごく短い間に書いた画は、一緒に消えることがあります）。</p>`;
+  let h = `<details class="more" data-pen-clear ${ui.clearAsk ? "open" : ""}><summary>ペンを空にする</summary>`
+    + `<p class="mute">未取り込みの画があるノートは残します。消している間は書かないでください。</p>`;
   const pend = loadPending();
   if (pend) h += `<p class="warn">まだ保存していない控えがあるので、先に保存し直してください。</p>`;
   else if (ui.known && knownFirst()) h += `<button class="danger" data-pen-act="clearKnown" ${busy ? "disabled" : ""}>ペンを空にする（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="clear" ${busy ? "disabled" : ""}>ペンを選んで空にする</button>`;
@@ -605,7 +643,7 @@ async function runImport(known = null) {
       if (!storePending(got.strokes)) log("このブラウザに控えを置けませんでした（容量）。このまま保存します");
       ui.phase = "saving"; refresh();
       await savePending();
-    } else ui.result = { received: 0, duplicates: 0, added: 0, message: got.error ? "" : "ペン本体に残っている筆跡はありませんでした（まだ書いていないか、iPad のアプリで取り込んでペンから消した後です）。ペンとの接続は切りました。" };
+    } else ui.result = { received: 0, duplicates: 0, added: 0, message: got.error ? "" : "" };
     if (got.error) ui.error = `受信が途中で止まりました（受け取った分は保存しました）: ${got.error.message}。もう一度取り込めば続きを受け取れます。`;
     ui.phase = "done";
   } catch (e) {
@@ -723,6 +761,20 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
   const a = b.dataset.penAct;
   if (a === "import") runImport();
   else if (a === "importKnown") runImport(ui.known);
+  else if (a === "liveKnown") liveStart(ui.known);
+  else if (a === "livePick") liveStart();
+  else if (a === "liveStop") { liveStop("切断を押したので"); if (live.phase === "connecting") { ui.link?.fail(new Error("中止しました")); } }
+  else if (a === "liveMode") liveMode(b.dataset.m);
+  else if (a === "testClear") { live.strokes = []; refresh(); }
+  else if (a === "calRecord") calRecord();
+  else if (a === "calRedo") { live.captured = []; refresh(); }
+  else if (a === "calPrev") { live.target = (live.target + CAL_LABELS.length - 1) % CAL_LABELS.length; live.captured = []; refresh(); }
+  else if (a === "calNext") { live.target = (live.target + 1) % CAL_LABELS.length; live.captured = []; refresh(); }
+  else if (a === "calGo") { live.target = +b.dataset.i; live.captured = []; refresh(); }
+  else if (a === "calSave") calSave();
+  else if (a === "setBeep") liveSet(5, [+b.dataset.v]);
+  else if (a === "setPowerOff") { const m = +document.getElementById("penPowerOff")?.value; if (m) liveSet(2, le16(m)); }
+  else if (a === "forget") { if (confirm("このペンを忘れますか（ペン本体のデータは変わりません）")) forgetPen(); }
   else if (a === "clear") runClear();
   else if (a === "clearKnown") runClear(ui.known);
   else if (a === "stop") { if (pinReject) { pinReject(new Error("やめました")); pinReject = pinResolve = null; } ui.link?.disconnect(); ui.link?.fail(new Error("中止しました")); }
@@ -743,10 +795,245 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
 if (typeof document !== "undefined") document.addEventListener("toggle", e => { if (e.target?.matches?.("details[data-pen-clear]")) ui.clearAsk = e.target.open; }, true);
 if (typeof document !== "undefined") document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target?.id === "penPin") document.querySelector('[data-pen-act="pin"]')?.click(); });
 
+// ---------- つないだまま使う画面: 受信テスト・較正・ペンの設定 ----------
+// 受信テストと較正はリアルタイム送信を頼む（このあいだに書いたものはペン本体に残らず、ライブラリにも入らない）。
+// 書いたものを失わないよう、ページが裏に回ったとき・ほかのタブへ移ったとき・10 分書かなかったときは切断する
+// （切断すれば、ペンはまた本体に残すようになる）。
+const LIVE_IDLE_MS = 10 * 60 * 1000;
+const CAL_PER_LABEL = 5;
+const CAL_LABELS = [..."0123456789"];   // 記号は install で engine の SYMBOLS を足す
+const live = { link: null, phase: "idle", mode: "test", strokes: [], captured: [], target: 0, samples: {}, error: "", timer: null, saved: "" };
+
+function liveStop(reason) {
+  if (!live.link) return;
+  const link = live.link; live.link = null; live.phase = "idle";
+  clearTimeout(live.timer);
+  link.onEvent = null; link.disconnect();
+  if (reason) log(`切断しました（${reason}）`);
+  running = false; ui.link = null; refresh();
+}
+function liveTouch() { clearTimeout(live.timer); live.timer = setTimeout(() => liveStop("10 分書かなかったので"), LIVE_IDLE_MS); }
+
+async function liveStart(known = null) {
+  if (running) return;
+  running = true;
+  const link = new PenLink(log); live.link = link; ui.link = link;
+  const connecting = link.connect(known);   // 選択画面は押した操作の中ですぐ開く
+  live.phase = "connecting"; live.error = ""; live.saved = ""; refresh();
+  try {
+    const s = await connecting;
+    try { localStorage.setItem(LAST_PEN_KEY, link.device.id); } catch {}
+    if (known) setKnownFailed(false); else pickedHere = true;
+    await authorize(link, s);
+    link.onEvent = e => {
+      if (e.type === "stroke") { liveTouch(); liveStroke(e.stroke); }
+      else if (e.type === "disconnected" || e.type === "poweroff") { if (live.link === link) { live.link = null; live.phase = "idle"; running = false; ui.link = null; log(e.type === "poweroff" ? "ペンの電源が切れました" : "ペンとの接続が切れました"); refresh(); } }
+    };
+    live.phase = "connected";
+    if (live.mode !== "settings") await liveRealtime();
+    liveTouch();
+  } catch (e) {
+    link.disconnect(); live.link = null; live.phase = "idle"; running = false; ui.link = null;
+    if (known && !pickedHere) setKnownFailed(true);
+    live.error = describeError(e); log("中断: " + live.error);
+  }
+  refresh();
+}
+async function liveRealtime() {
+  const link = live.link;
+  if (!link || link.realtime) return;
+  await link.requestRealtime();
+  log("リアルタイム送信を頼みました（切断するまで、書いたものはペン本体に残りません）");
+}
+async function liveMode(m) {
+  live.mode = m; refresh();
+  if (m !== "settings" && live.link) { try { await liveRealtime(); } catch (e) { live.error = describeError(e); } refresh(); }
+}
+function liveStroke(s) {
+  if (live.mode === "calib") live.captured.push(s);
+  else live.strokes.push(s);
+  if (live.strokes.length > 400) live.strokes.splice(0, live.strokes.length - 400);
+  refresh();
+}
+
+// --- 受信テスト（PenTestView.swift）: 抜けは「45 ms 以上空いて 0.5 セル以上飛んだ」か「2 セル以上飛んだ」 ---
+const isJump = (s, i) => {
+  if (i + 1 >= s.x.length) return false;
+  const d = Math.hypot(s.x[i + 1] - s.x[i], s.y[i + 1] - s.y[i]), dt = s.time[i + 1] - s.time[i];
+  return (dt >= 45 && d > 0.5) || d > 2;
+};
+function gaps(s) {
+  let jumps = 0, maxStep = 0, maxDt = 0;
+  for (let i = 1; i < s.x.length; i++) {
+    const d = Math.hypot(s.x[i] - s.x[i - 1], s.y[i] - s.y[i - 1]), dt = s.time[i] - s.time[i - 1];
+    maxStep = Math.max(maxStep, d); maxDt = Math.max(maxDt, dt);
+    if ((dt >= 45 && d > 0.5) || d > 2) jumps++;
+  }
+  return { jumps, maxStep, maxDt };
+}
+const n2 = v => v.toFixed(2);
+const pageKey = p => p ? `${p.section}.${p.owner}.${p.book}.${p.page}` : "?";
+function strokesSvg(list, w = 640, h = 260) {
+  const xs = list.flatMap(s => s.x), ys = list.flatMap(s => s.y);
+  if (!xs.length) return "";
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const k = Math.min((w - 16) / Math.max(maxX - minX, 1), (h - 16) / Math.max(maxY - minY, 1));
+  const P = (x, y) => `${(8 + (x - minX) * k).toFixed(1)},${(8 + (y - minY) * k).toFixed(1)}`;
+  let body = "";
+  for (const s of list) {
+    if (s.x.length === 1) { body += `<circle cx="${P(s.x[0], s.y[0]).split(",")[0]}" cy="${P(s.x[0], s.y[0]).split(",")[1]}" r="1.5" fill="currentColor"/>`; continue; }
+    let pts = [P(s.x[0], s.y[0])];
+    for (let i = 0; i + 1 < s.x.length; i++) {
+      if (isJump(s, i)) {
+        if (pts.length > 1) body += `<polyline points="${pts.join(" ")}" fill="none" stroke="currentColor" stroke-width="1"/>`;
+        body += `<line x1="${P(s.x[i], s.y[i]).replace(",", '" y1="')}" x2="${P(s.x[i + 1], s.y[i + 1]).replace(",", '" y2="')}" stroke="#d33" stroke-width="2"/>`;
+        pts = [P(s.x[i + 1], s.y[i + 1])];
+      } else pts.push(P(s.x[i + 1], s.y[i + 1]));
+    }
+    if (pts.length > 1) body += `<polyline points="${pts.join(" ")}" fill="none" stroke="currentColor" stroke-width="1"/>`;
+  }
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;background:var(--card);border-radius:8px">${body}</svg>`;
+}
+function testView() {
+  if (!live.strokes.length) return live.link ? `<p class="mute">ペンで書いてください。</p>` : "";
+  let h = `<div class="bar"><button data-pen-act="testClear">消去</button></div>`;
+  const order = [];
+  for (const s of live.strokes) { const k = pageKey(s.page); if (!order.includes(k)) order.push(k); }
+  for (const key of order.reverse()) {
+    const list = live.strokes.filter(s => pageKey(s.page) === key), p = list[0].page;
+    const bad = list.some(misread);
+    h += `<h3 style="font-size:15px;margin:14px 0 4px">${p ? `section ${p.section}・owner ${p.owner}・book ${p.book}・page ${p.page}` : "ページ不明"}${bad ? "（読み誤り・取り込まない）" : ""}</h3>`;
+    h += strokesSvg(list);
+    const xs = list.flatMap(s => s.x), ys = list.flatMap(s => s.y);
+    h += `<div class="mute" style="font-size:13px">範囲 x ${n2(Math.min(...xs))}–${n2(Math.max(...xs))}、y ${n2(Math.min(...ys))}–${n2(Math.max(...ys))}</div>`;
+    for (const s of list.slice(-12).reverse()) {
+      const g = gaps(s), c = s.x.length;
+      h += `<div style="font-size:13px;font-variant-numeric:tabular-nums">始点 (${n2(s.x[0])}, ${n2(s.y[0])}) 終点 (${n2(s.x[c - 1])}, ${n2(s.y[c - 1])}) ${c} 点・`
+        + `<span class="${g.jumps ? "warn" : "mute"}">最大の間隔 ${n2(g.maxStep)} セル / ${g.maxDt} ms${g.jumps ? `・抜け ${g.jumps} か所` : ""}</span></div>`;
+    }
+  }
+  return h;
+}
+
+// --- 較正（CalibrationView.swift）: 表示した文字を横に何回か書いて「記録」。桁ごとに切り分けて見本にする ---
+const calCount = i => (live.samples[CAL_LABELS[i]] || []).length;
+const calTotal = () => Object.values(live.samples).reduce((a, l) => a + l.length, 0);
+const calPoints = () => live.captured.map(s => s.x.map((x, i) => ({ x, y: s.y[i] })));
+function calGroups() { return host?.E?.segmentIndices ? host.E.segmentIndices(calPoints()) : []; }
+function calRecord() {
+  const pts = calPoints(), label = CAL_LABELS[live.target];
+  for (const g of calGroups()) (live.samples[label] ||= []).push({ label, strokes: g.map(k => pts[k].map(p => [p.x, p.y])), userSample: true });
+  live.captured = []; live.saved = "";
+  if (calCount(live.target) >= CAL_PER_LABEL) live.target = (live.target + 1) % CAL_LABELS.length;
+  refresh();
+}
+function calView() {
+  const label = CAL_LABELS[live.target], groups = live.captured.length ? calGroups().length : 0;
+  let h = `<p class="mute">下の文字を信号ゾーンと同じ大きさで横に何回か書き、「記録」を押します。</p>`;
+  h += `<div class="status" style="display:flex;gap:18px;align-items:center"><div style="font-size:64px;line-height:1;min-width:70px">${escH(label)}</div>`
+    + `<div><div>${calCount(live.target)} / ${CAL_PER_LABEL} 回</div><div class="mute" style="font-size:13px">${live.captured.length ? `${groups} 文字分を受信` : "まだ書かれていません"}</div></div></div>`;
+  if (live.captured.length) h += strokesSvg(live.captured, 640, 140);
+  h += `<div class="bar" style="margin:8px 0"><button class="primary" data-pen-act="calRecord" ${live.captured.length ? "" : "disabled"}>記録</button> <button data-pen-act="calRedo" ${live.captured.length ? "" : "disabled"}>書き直す</button> `
+    + `<button data-pen-act="calPrev">前の文字</button> <button data-pen-act="calNext">次の文字</button></div>`;
+  h += `<div style="display:flex;flex-wrap:wrap;gap:4px;margin:6px 0">` + CAL_LABELS.map((l, i) =>
+    `<button data-pen-act="calGo" data-i="${i}" style="min-width:42px;${i === live.target ? "outline:2px solid var(--acc)" : ""}">${escH(l)}<br><span class="${calCount(i) >= CAL_PER_LABEL ? "" : "mute"}" style="font-size:12px">${calCount(i)}</span></button>`).join("") + `</div>`;
+  h += `<div class="bar"><button class="primary" data-pen-act="calSave" ${calTotal() && !live.saving ? "" : "disabled"}>${live.saving ? "保存中…" : `保存（${calTotal()} 件）`}</button>${live.saved ? ` <span class="mute">${escH(live.saved)}</span>` : ""}</div>`;
+  return h;
+}
+/** 見本を config/digit-templates.json に足し、編成し直して 1 つのコミットで保存する（アプリの saveTemplates と同じ） */
+async function calSave() {
+  const fresh = Object.values(live.samples).flat();
+  if (!fresh.length || live.saving) return;
+  live.saving = true; live.error = ""; refresh();
+  const { L, E, api, repoPath, nfc } = host, branch = host.branch || "main";
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await host.loadAll(true);
+      const templates = { ...(L.templates || { version: 1 }), templates: [...(L.templates?.templates || []), ...fresh] };
+      const files = [[L.files.get(nfc("config/digit-templates.json"))?.path || "config/digit-templates.json", E.appleJSON(templates)]];
+      let summary = "";
+      try {
+        const res = E.organize({ raws: L.rawList || [], corrections: L.corr, pins: L.pins, settings: L.settings, templates, recognitionCache: host.recCache });
+        const keep = new Set(); let changed = 0;
+        for (const { path, manifest } of res.notes) {
+          const p = nfc(path + "/manifest.json"); keep.add(p);
+          const b = L.base.get(manifest.id);
+          if (b && nfc(b.path) === p && E.canonJSON(b.m) === E.canonJSON(manifest)) continue;
+          files.push([L.files.get(p)?.path || p, E.appleJSON(manifest)]); changed++;
+        }
+        for (const b of L.base.values()) if (!keep.has(nfc(b.path))) { files.push([b.path, null]); changed++; }
+        if (changed) { const rep = E.buildReport([...L.base.values()].map(b => b.m), res, new Date()); files.push([`reports/${rep.id}.json`, E.appleJSON(rep.json)]); }
+        summary = `、ノート ${changed} 件を整理し直し`;
+      } catch (e) { summary = "（編成し直せなかったので見本だけ保存）"; }
+      const message = `数字と記号の見本 ${fresh.length} 件を較正${summary}（ブラウザ）`;
+      const tree = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree,
+        tree: files.map(([path, text]) => text === null ? { path, mode: "100644", type: "blob", sha: null } : { path, mode: "100644", type: "blob", content: text }) }) });
+      const commit = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message, tree: tree.sha, parents: [L.head.sha] }) });
+      try { await api(repoPath(`/git/refs/heads/${branch}`), { method: "PATCH", body: JSON.stringify({ sha: commit.sha, force: false }) }); }
+      catch (e) { if ((e.status === 422 || e.status === 409) && attempt < 2) continue; throw e; }
+      live.samples = {}; live.saved = `保存しました（${fresh.length} 件）`; log(message);
+      await host.loadAll();
+      break;
+    }
+  } catch (e) { live.error = "見本を保存できませんでした（記録した見本は残っています）: " + describeError(e); }
+  live.saving = false; refresh();
+}
+
+// --- ペンの設定（アプリの「ペン」の設定と同じ: ペンの音。ほかに自動で電源が切れるまでの時間） ---
+const POWER_OFF_CHOICES = [5, 10, 20, 30, 60];
+function settingsView() {
+  const s = live.link?.setting;
+  if (!s) return "";
+  let h = `<table style="font-size:14px"><tr><td class="mute">ペン</td><td>${escH(live.link.version?.deviceName || live.link.device?.name || "")}（ファームウェア ${escH(live.link.version?.firmware || "?")}）</td></tr>`
+    + `<tr><td class="mute">電池</td><td>${s.battery}%${s.charging ? "（充電中）" : ""}</td></tr>`
+    + `<tr><td class="mute">メモリ</td><td>${s.memoryUsed}% 使用</td></tr>`
+    + `<tr><td class="mute">ペン本体への保存</td><td>${s.offlineSave ? "オン" : "オフ"}</td></tr>`
+    + `<tr><td class="mute">PIN</td><td>${s.lock ? "あり" : "なし"}</td></tr>`
+    + `<tr><td class="mute">ペンの音</td><td>${s.beep === 1 ? "オン" : s.beep === 0 ? "オフ" : "?"} <button data-pen-act="setBeep" data-v="${s.beep === 1 ? 0 : 1}" ${live.busy ? "disabled" : ""}>${s.beep === 1 ? "消す" : "鳴らす"}</button></td></tr>`
+    + `<tr><td class="mute">自動で電源が切れるまで</td><td>${s.autoPowerOff} 分 <select id="penPowerOff" ${live.busy ? "disabled" : ""}>${POWER_OFF_CHOICES.map(m => `<option value="${m}" ${m === s.autoPowerOff ? "selected" : ""}>${m} 分</option>`).join("")}</select> <button data-pen-act="setPowerOff" ${live.busy ? "disabled" : ""}>変える</button></td></tr></table>`;
+  return h;
+}
+async function liveSet(type, value) {
+  if (!live.link || live.busy) return;
+  live.busy = true; live.error = ""; refresh();
+  try { await live.link.setPenState(type, value); log("ペンの設定を変えました"); }
+  catch (e) { live.error = describeError(e); }
+  live.busy = false; refresh();
+}
+function forgetPen() {
+  const id = ui.known?.id;
+  try { localStorage.removeItem(LAST_PEN_KEY); localStorage.removeItem(KNOWN_FAILED_KEY); } catch {}
+  if (id) setPin(id, null);
+  try { ui.known?.forget?.(); } catch {}
+  ui.known = null; log("このペンを忘れました（次は選択画面から選びます）"); refresh();
+}
+
+function liveView(busy) {
+  const on = !!live.link && live.phase === "connected";
+  let h = `<h2 style="margin-top:28px">受信テスト・較正・ペンの設定</h2>`;
+  h += `<div class="bar" style="margin:6px 0">` + [["test", "受信テスト"], ["calib", "数字と記号の較正"], ["settings", "ペンの設定"]].map(([m, l]) =>
+    `<button data-pen-act="liveMode" data-m="${m}" class="${live.mode === m ? "primary" : ""}">${l}</button>`).join(" ") + `</div>`;
+  if (live.mode !== "settings") h += `<p class="warn" style="font-size:13px">つないでいる間に書いたものはペンに残りません。ノートは切断してから書いてください。</p>`;
+  if (on) h += `<p><b>つながっています</b>（${escH(live.link.device?.name || "")}） <button data-pen-act="liveStop">切断</button></p>`;
+  else if (live.phase === "connecting") h += `<p><b>ペンにつないでいます…</b> <button data-pen-act="liveStop">中止</button></p>`;
+  else if (ui.known && knownFirst()) h += `<div class="bar"><button class="primary" data-pen-act="liveKnown" ${busy ? "disabled" : ""}>つなぐ（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="livePick" ${busy ? "disabled" : ""}>ペンを選び直す</button></div>`;
+  else h += `<div class="bar"><button class="primary" data-pen-act="livePick" ${busy ? "disabled" : ""}>ペンを選んでつなぐ</button></div>`;
+  if (live.error) h += `<p class="warn">${escH(live.error)}</p>`;
+  h += live.mode === "test" ? testView() : live.mode === "calib" ? calView() : settingsView();
+  if (live.mode === "settings" && ui.known && !on) h += `<p><button class="danger" data-pen-act="forget">このペンを忘れる</button></p>`;
+  return h;
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") liveStop("ページが裏に回ったので"); });
+  // ほかのタブへ移ったら切断する（画面の書き換えのたびに確かめる）
+  setInterval(() => { if (live.link && host?.currentTab?.() !== "pen") liveStop("ほかのタブへ移ったので"); }, 1000);
+}
+
 const supported = PenLink.supported();
 /** penarchive.html から呼ぶ。タブ「ペン」は penarchive.html の TABS 表が supported のときだけ出す */
 function install(h) {
   host = h;
+  for (const sym of h?.E?.SYMBOLS || []) if (!CAL_LABELS.includes(sym)) CAL_LABELS.push(sym);
   if (!supported) return false;
   navigator.bluetooth.getAvailability?.().then(v => { ui.available = !!v; refresh(); }).catch(() => {});
   findKnown();

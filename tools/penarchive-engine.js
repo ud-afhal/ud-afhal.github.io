@@ -2023,7 +2023,7 @@ function compareNotes(currentList, result) {
   return diffs;
 }
 
-const api = { organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, learnDigits, pastCheckCorrections, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, DigitRecognizer, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
+const api = { segmentIndices, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, learnDigits, pastCheckCorrections, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, DigitRecognizer, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenEngine = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
