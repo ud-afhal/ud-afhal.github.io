@@ -5,14 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com; form-action 'none'; base-uri 'none'">
 <title>PenArchive ライブラリ</title>
 <!--
-  PenArchive のライブラリ（リポジトリの main）をブラウザで見て、訂正（corrections.json）で直すためのページ。
+  PenArchive のライブラリ（リポジトリの main）をブラウザで見て、整理し、訂正するためのページ。
   手元のブラウザで開くか、ホームページなどに置いて開く。ページにはリポジトリ名・データ・トークンを含まない（すべて開いた人のブラウザに入る）。
   公開の場所に置くときは、同じオリジンのほかのページのスクリプトが localStorage のトークンを読めるので、専用のサブドメインかフォルダのない独立したオリジンに置くのがよい。
   トークンは fine-grained（このリポジトリだけ・Contents: Read and write）。このブラウザの localStorage にだけ保存する。
-  書き込むのは corrections.json だけ。raw・manifest・レポートは読むだけ（manifest・レポートはアプリが作り直す出力）。
+  編成はこのページで行う（engine.js。iPad のアプリと同じ規則）。保存では、入力（corrections.json・pins.json・settings.json・
+  config/digit-templates.json）と、そこから作った manifest・レポートを 1 つのコミットで書く。raw は読むだけ（追記のみの決まり）。
+  PDF・.goodnotes はこのページで作って受け取る（render.js。リポジトリには置かない）。engine.js・render.js を同じフォルダに置く（このサイトでは penarchive-engine.js・penarchive-render.js）。
 -->
 <style>
 /* iPad のアプリ（SwiftUI の標準の見た目）に近づける。読みやすさと押しやすさを優先する。単体でも開けるように中に書く */
@@ -101,10 +103,11 @@ details.more > summary::-webkit-details-marker { display:none; }
 details.more > summary::before { content:"▸ "; } details.more[open] > summary::before { content:"▾ "; }
 #menu .info { padding:6px 14px; font-size:13px; color:var(--mute); }
 #menu hr { border:none; border-top:1px solid var(--line); margin:4px 6px; }
-@media (max-width:760px) { main { display:block; } aside { width:auto; } .detail { display:block; } .detail .side { width:auto; margin-top:14px; } h2 { font-size:24px; } }
+.status { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:12px; }
 /* ホームページのバナー（操作バーの左端。押すとホームへ） */
 .site-brand { display:block; flex:none; line-height:0; }
 .site-brand img { display:block; height:34px; width:auto; }
+@media (max-width:760px) { main { display:block; } aside { width:auto; } .detail { display:block; } .detail .side { width:auto; margin-top:14px; } h2 { font-size:24px; } }
 </style>
 </head>
 <body>
@@ -114,6 +117,7 @@ details.more > summary::before { content:"▸ "; } details.more[open] > summary:
   <nav id="tabs">
     <button data-tab="notes" class="on">ノート</button>
     <button data-tab="pending">要確認<span class="badge" id="pendN"></span></button>
+    <button data-tab="send">送付<span class="badge" id="sendN"></span></button>
     <button data-tab="trash">ゴミ箱</button>
   </nav>
   <div class="grow"></div>
@@ -133,6 +137,8 @@ details.more > summary::before { content:"▸ "; } details.more[open] > summary:
 </div>
 <div id="msg"></div>
 <div id="menu"></div>
+<script src="penarchive-engine.js"></script>
+<script src="penarchive-render.js"></script>
 <script>
 "use strict";
 // ---------- 設定 ----------
@@ -204,114 +210,126 @@ function appleJSON(v, ind = "") {
 }
 
 // ---------- 状態 ----------
+// 編成はブラウザで行う: 入力（raw・corrections.json・pins.json・settings.json・config/digit-templates.json）から
+// engine.js でノートを作り、保存のときに入力と manifest（出力）を 1 つのコミットで書く。iPad のアプリはオフライン時の暫定版。
+const E = window.PenEngine, R = window.PenRender;
+const INPUTS = [["corrections.json", "corr"], ["pins.json", "pins"], ["settings.json", "settings"], ["config/digit-templates.json", "templates"]];
 const L = {
   head: null, files: new Map(),          // 正規化したパス → { path, sha }
   notes: [], binders: [], legacy: [],
-  corr: null, corrSha: null,
+  base: new Map(),                        // 今の main の manifest: ノート ID → { path, text, m }
+  corr: null, pins: null, settings: null, templates: null, sha: {},
   reports: [],
-  strokes: null,                          // Stroke ID → { x, y, f }
+  rawList: [], raws: [], rawOf: new Map(),
+  strokes: null,                          // Stroke ID → raw の Stroke
+  res: null,                              // 編成の結果（engine.js の organize）
 };
-const staged = { add: [], del: new Set(), edit: new Map() };   // 保存していない訂正（追加・既存の項目の削除・既存の項目の書き換え）
+// 保存していない変更: 訂正（追加・既存の項目の削除・書き換え）、送付済み・書き出し（ops）、設定（変えた項目）
+const staged = { add: [], del: new Set(), edit: new Map(), ops: [], settings: null };
 let tab = "notes", sel = { note: null, page: null };
 let picking = false; const picked = new Set();   // まとめて操作するページ
 let cut = 0;                                      // ページの画面の位置（何画目から）
 // ゴミ箱 = exclude の訂正があるページ・ノート。表示データからは隠すが、生データは残り、訂正を消せば戻る
 const vis = x => !x.excluded;
+// キーの順によらない JSON（比較用。数値は 12 桁に丸める）
+const canon = v => E.canonJSON(v);
 
-async function loadAll() {
+// 数字の認識の結果（同じ筆跡・向き・見本なら同じ）を IndexedDB に残し、2 回目からの編成を速くする
+const recCache = { map: new Map(), used: new Set(), dirty: false };
+const REC_KEY = "recognition-js-1";
+async function loadRecCache() { const v = await blobCache.get(REC_KEY); if (Array.isArray(v)) recCache.map = new Map(v); }
+function saveRecCache() {
+  if (!recCache.dirty) return;
+  recCache.dirty = false;
+  if (recCache.map.size > recCache.used.size * 2 + 500) recCache.map = new Map([...recCache.map].filter(([k]) => recCache.used.has(k)));
+  blobCache.put(REC_KEY, [...recCache.map]);
+}
+
+async function loadAll(quiet = false) {
   $("#head").textContent = "読み込み中…";
   const ref = await api(repoPath(`/git/ref/heads/${BRANCH}`));
   const commit = await api(repoPath(`/git/commits/${ref.object.sha}`));
   const tree = await api(repoPath(`/git/trees/${commit.tree.sha}?recursive=1`));
-  L.head = { sha: ref.object.sha, date: new Date(commit.committer.date), message: commit.message };
+  L.head = { sha: ref.object.sha, tree: commit.tree.sha, date: new Date(commit.committer.date), message: commit.message };
   L.files = new Map();
   for (const e of tree.tree) if (e.type === "blob") L.files.set(nfc(e.path), { path: e.path, sha: e.sha });
 
-  // ノート（<バインダ>/<ノート>/manifest.json）。2 段のものは v2.0 までの古い形（アプリはもう作らない）
+  for (const [p, k] of INPUTS) { const f = L.files.get(p); L[k] = f ? await blobJSON(f.sha) : null; L.sha[k] = f?.sha || null; }
+  if (!L.corr) L.corr = { notice: "訂正の書き方は README.md の「訂正」を参照。上から順に読みます。", version: 1, items: [] };
+  L.corr.items = L.corr.items || [];
+
+  // ノート（<バインダ>/<ノート>/manifest.json）。2 段のものは v2.0 までの古い形
   const mf = [...L.files.entries()].filter(([p]) => p.endsWith("/manifest.json") && !/^(raw|config|reports|cache|conflicts|documents)\//.test(p));
-  const ms = await Promise.all(mf.map(async ([p, f]) => ({ p, m: await blobJSON(f.sha) })));
-  L.base = []; L.legacy = [];
-  for (const { p, m } of ms) {
-    const depth = p.split("/").length;
-    if (depth === 3 && m.binder) L.base.push({ ...m, path: p, pages: m.pages || [] });
+  const ms = await Promise.all(mf.map(async ([p, f]) => { const text = await blobText(f.sha); return { p, f, text, m: JSON.parse(text) }; }));
+  L.base = new Map(); L.legacy = [];
+  for (const { p, f, text, m } of ms) {
+    if (p.split("/").length === 3 && m.binder && m.version === 3) L.base.set(m.id, { path: f.path, text, m });
     else L.legacy.push({ path: p, title: m.title, version: m.version });
   }
-  await loadCorrections();
-  L.waiting = /（ブラウザ）/.test(L.head.message);
-  derive();
   L.reports = [...L.files.entries()].filter(([p]) => /^reports\/[^/]+\.json$/.test(p)).map(([p, f]) => ({ p, sha: f.sha, id: p.slice(8, -5) }))
     .sort((a, b) => b.id.localeCompare(a.id));
-  L.strokes = null;
-  $("#head").textContent = L.waiting ? "iPad の同期待ち" : "";
+  await loadStrokes();
+  orgKey = null;
+  if (!quiet) derive();
+  $("#head").textContent = "";
 }
 
-// 表示データ = manifest（iPad のアプリが作った編成）に、まだ反映されていない訂正を当てたもの。
-// manifest は iPad で同期して作り直すまで古いので、訂正（保存済み・未保存）をここで先に当てて見せる。
-// 当てるのは見た目に直結するもの（名前・ゴミ箱・向き・番号・分ける・つなぐ・移動・並べ替え）。
-// 宣言の追加（閉じる・新しいノート・バインダの付け替え）は編成をやり直さないと決まらないので、同期のあとに反映される。
+async function loadStrokes() {
+  const raws = [...L.files.entries()].filter(([p]) => /^raw\/[^/]+\.json$/.test(p)).sort((a, b) => a[0].localeCompare(b[0]));
+  const out = new Map(); let done = 0;
+  const list = new Array(raws.length);
+  L.raws = []; L.rawOf = new Map();
+  await Promise.all(raws.map(async ([p, f], i) => {
+    const r = await blobJSON(f.sha);
+    list[i] = r;
+    const ids = (r.strokes || []).map(s => s.id).sort();
+    for (const s of r.strokes || []) { out.set(s.id, s); L.rawOf.set(s.id, p.slice(4, -5)); }
+    L.raws.push({ path: f.path, id: p.slice(4, -5), source: r.source, importedAt: r.importedAt, ids });
+    $("#head").textContent = `生データ ${++done}/${raws.length}`;
+  }));
+  L.rawList = list;
+  return L.strokes = out;
+}
+
+// ---------- 編成 ----------
 function effectiveItems() {
   const items = L.corr.items.map((c, i) => staged.edit.get(i) || c).filter((c, i) => !staged.del.has(i));
   return items.concat(staged.add);
 }
-const keysOf = p => { const k = new Set(p.strokes || []); k.add(p.created); return k; };
-function locate(notes, key) {
-  for (const n of notes) { const i = n.pages.findIndex(p => keysOf(p).has(key)); if (i >= 0) return { n, i, p: n.pages[i] }; }
-  return null;
+const effectiveSettings = () => staged.settings ? { ...(L.settings || {}), ...staged.settings } : L.settings;
+const organizeWith = (corrItems, pins, settings, templates) => E.organize({
+  raws: L.rawList, corrections: { ...L.corr, items: corrItems }, pins, settings, templates, recognitionCache: recCache,
+});
+// 送付済み・書き出しを、前から順に pins.json に当てる（それぞれ、その前の編成のページを固定する）
+function applyOps(corrItems, pins0, settings, templates) {
+  let pins = pins0;
+  for (const op of staged.ops) {
+    const notes = organizeWith(corrItems, pins, settings, templates).notes.map(n => n.manifest);
+    try {
+      if (op.kind === "sent") pins = E.markSent(notes, pins, op.id, new Date(op.at)) || pins;
+      else if (op.kind === "export") pins = E.exportPlain(notes, pins, op.id, new Date(op.at))?.pins || pins;
+    } catch (e) { toast(e.message, 5000); }
+  }
+  return pins;
 }
+let orgKey = null;
 function derive() {
-  const items = effectiveItems();
-  const notes = L.base.map(n => ({ ...n, pages: n.pages.map(p => ({ ...p, strokes: [...(p.strokes || [])] })) }));
-  const mark = p => { p.preview = true; };
-  for (const n of notes) {
-    n.excluded = false;
-    for (const c of items) {
-      if (c.note === n.id && !c.pageOf && c.exclude === true) n.excluded = true;
-      if (c.note === n.id && !c.pageOf && c.title) n.title = c.title;
-    }
-  }
-  for (const c of items) {
-    // 分ける: その Stroke から新しいページ（すでにページの先頭なら何もしない）
-    if (c.split === true && c.before) {
-      const x = locate(notes, c.before); if (!x) continue;
-      const k = x.p.strokes.indexOf(c.before); if (k <= 0) continue;
-      const rest = x.p.strokes.splice(k);
-      const np = { id: "p-" + c.before, created: c.before, reason: "manual", strokes: rest, orientation: x.p.orientation, paper: x.p.paper };
-      if (x.p.addedFrom && rest[0] >= x.p.addedFrom) { np.addedFrom = x.p.addedFrom; }
-      mark(np); mark(x.p); x.n.pages.splice(x.i + 1, 0, np);
-    }
-    // つなぐ: チェック・番号の宣言を読み直して「なし」にした位置のページを、前のページへつなぐ
-    if (c.command && c.read === "none") {
-      for (const n of notes) {
-        const i = n.pages.findIndex(p => p.created === c.command);
-        if (i > 0) { const prev = n.pages[i - 1]; prev.strokes.push(...n.pages[i].strokes); n.pages.splice(i, 1); mark(prev); }
-      }
-    }
-  }
-  for (const n of notes) for (const p of n.pages) {
-    const ks = keysOf(p);
-    p.excluded = false;
-    for (const c of items) {
-      if (!c.pageOf || !ks.has(c.pageOf)) continue;
-      if (c.exclude === true) p.excluded = true;
-      if (c.orientation != null && p.orientation !== c.orientation) { p.orientation = c.orientation; p.orientationBy = "corrected"; mark(p); }
-      if (c.number && p.number !== c.number) { p.number = c.number; mark(p); }
-    }
-  }
-  for (const c of items) {
-    if (!c.pageOf) continue;
-    // 移動: 別のノートの末尾へ（すでにそのノートにあれば済んでいる）
-    if (c.note) {
-      const x = locate(notes, c.pageOf), to = notes.find(n => n.id === c.note);
-      if (x && to && x.n !== to) { x.n.pages.splice(x.i, 1); to.pages.push(x.p); mark(x.p); }
-    }
-    // 並べ替え: 同じノートの中で、指定したページの後ろへ
-    if (c.after) {
-      const x = locate(notes, c.pageOf), y = locate(notes, c.after);
-      if (x && y && x.n === y.n && x.p !== y.p && y.i + 1 !== x.i) {
-        x.n.pages.splice(x.i, 1); const j = x.n.pages.indexOf(y.p); x.n.pages.splice(j + 1, 0, x.p); mark(x.p);
-      }
-    }
-  }
+  const items = effectiveItems(), settings = effectiveSettings();
+  const key = canon([items, staged.ops, settings, L.sha.templates, L.sha.pins, L.head?.sha]);
+  if (key === orgKey && L.res) return;
+  orgKey = key;
+  const t0 = performance.now();
+  const pins = staged.ops.length ? applyOps(items, L.pins, settings, L.templates) : L.pins;
+  L.res = organizeWith(items, pins, settings, L.templates);
+  L.effPins = pins;
+  saveRecCache();
+  L.orgMs = Math.round(performance.now() - t0);
+  // 今の main の manifest と違うページ（保存すると変わる）に印をつける
+  const notes = L.res.notes.map(({ path, manifest }) => {
+    const b = L.base.get(manifest.id)?.m;
+    const prev = new Map((b?.pages || []).map(p => [p.id, canon(p)]));
+    return { ...manifest, path, pages: manifest.pages.map(p => ({ ...p, preview: prev.get(p.id) !== canon(p) })) };
+  });
   L.notes = notes;
   const order = b => b.kind === "lettered" ? 0 : b.kind === "plain" ? 1 : 2;
   const bm = new Map();
@@ -320,33 +338,12 @@ function derive() {
     bm.get(n.binder).notes.push(n);
   }
   L.binders = [...bm.values()].sort((a, b) => order(a) - order(b) || (SYMBOLS.indexOf(a.symbol) - SYMBOLS.indexOf(b.symbol)) || a.id.localeCompare(b.id));
-  for (const b of L.binders) {
-    b.notes.sort((a, b2) => String(a.opened).localeCompare(String(b2.opened)));
-    for (const c of items) if (c.binder === b.id && c.title) b.title = c.title;
-  }
+  for (const b of L.binders) b.notes.sort((a, b2) => String(a.opened).localeCompare(String(b2.opened)));
 }
-
-async function loadCorrections() {
-  const f = L.files.get("corrections.json");
-  L.corr = f ? await blobJSON(f.sha) : { items: [], version: 1 };
-  L.corrSha = f?.sha || null;
-  L.corr.items = L.corr.items || [];
-}
-
-async function loadStrokes() {
-  if (L.strokes) return L.strokes;
-  const raws = [...L.files.entries()].filter(([p]) => /^raw\/[^/]+\.json$/.test(p));
-  const out = new Map(); let done = 0;
-  L.raws = []; L.rawOf = new Map();
-  await Promise.all(raws.map(async ([p, f]) => {
-    const r = await blobJSON(f.sha);
-    const ids = (r.strokes || []).map(s => s.id).sort();
-    for (const s of r.strokes || []) { out.set(s.id, s); L.rawOf.set(s.id, p.slice(4, -5)); }
-    L.raws.push({ path: f.path, id: p.slice(4, -5), source: r.source, importedAt: r.importedAt, ids });
-    $("#head").textContent = `生データ ${++done}/${raws.length}`;
-  }));
-  $("#head").textContent = L.waiting ? "iPad の同期待ち" : "";
-  return L.strokes = out;
+const keysOf = p => { const k = new Set(p.strokes || []); k.add(p.created); return k; };
+function locate(notes, key) {
+  for (const n of notes) { const i = n.pages.findIndex(p => keysOf(p).has(key)); if (i >= 0) return { n, i, p: n.pages[i] }; }
+  return null;
 }
 
 // ---------- 描画 ----------
@@ -382,7 +379,7 @@ function prevSVG(preview, big) {
 
 // ---------- 訂正 ----------
 function stage(item) { staged.add.push(item); renderStaged(); render(); }
-const stagedCount = () => staged.add.length + staged.del.size + staged.edit.size;
+const stagedCount = () => staged.add.length + staged.del.size + staged.edit.size + staged.ops.length + (staged.settings ? 1 : 0);
 function renderStaged() {
   const n = stagedCount();
   $("#staged").classList.toggle("on", n > 0);
@@ -413,36 +410,109 @@ function describe(c) {
   if (c.join) return "ここで紙を分けない";
   return "";
 }
+// ---------- 保存 ----------
+// 最新の main に、保存していない変更を当てて編成し直し、入力と manifest・レポートを 1 つのコミットで書く。
+// manifest は中身が変わったものだけ（数値の最後の桁だけの違いは書かない）。main が先に進んでいたらやり直す。
 async function save() {
   if (!stagedCount()) return;
   $("#save").disabled = true;
+  // 項目の位置は読み直すとずれるので、中身で覚えておく
+  const delKeys = [...staged.del].map(i => canon(L.corr.items[i]));
+  const edits = [...staged.edit].filter(([i]) => !staged.del.has(i)).map(([i, c]) => [canon(L.corr.items[i]), c]);
+  const add = staged.add.slice(), ops = staged.ops.slice(), setDiff = staged.settings;
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      // 最新の corrections.json に当てる（iPad やほかのタブの変更を消さない）
-      const cur = await api(repoPath(`/contents/corrections.json?ref=${BRANCH}`)).catch(e => { if (e.status === 404) return null; throw e; });
-      const file = cur ? JSON.parse(b64ToText(cur.content)) : { notice: "訂正の書き方は README.md の「訂正」を参照。上から順に読みます。", version: 1, items: [] };
-      file.items = file.items || [];
-      // 削除は、読み込んだときの内容と同じ項目を探して消す（位置がずれていても正しいものを消す）
-      const delKeys = [...staged.del].map(i => JSON.stringify(sortKeys(L.corr.items[i])));
-      // 書き換え（メモ）は、その項目の位置のまま置き換える
-      for (const [i, c] of staged.edit) { if (staged.del.has(i)) continue; const k = JSON.stringify(sortKeys(L.corr.items[i]));
-        const j = file.items.findIndex(x => JSON.stringify(sortKeys(x)) === k); if (j >= 0) file.items[j] = c; }
-      for (const k of delKeys) { const j = file.items.findIndex(x => JSON.stringify(sortKeys(x)) === k); if (j >= 0) file.items.splice(j, 1); }
-      file.items.push(...staged.add);
-      const n = stagedCount();
-      const body = { message: `訂正 ${n} 件（ブラウザ）`, content: textToB64(appleJSON(file)), branch: BRANCH };
-      if (cur) body.sha = cur.sha;
-      try { await api(repoPath(`/contents/corrections.json`), { method: "PUT", body: JSON.stringify(body) }); }
-      catch (e) { if ((e.status === 409 || e.status === 422) && attempt === 0) continue; throw e; }
-      staged.add = []; staged.del.clear(); staged.edit.clear(); renderStaged();
-      toast("保存しました。iPad で同期すると反映されます");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      $("#head").textContent = "保存中…";
+      await loadAll(true);
+      const items = L.corr.items.slice();
+      for (const [k, c] of edits) { const j = items.findIndex(x => canon(x) === k); if (j >= 0) items[j] = c; }
+      for (const k of delKeys) { const j = items.findIndex(x => canon(x) === k); if (j >= 0) items.splice(j, 1); }
+      const fresh = add.filter(c => !items.some(x => canon(x) === canon(c)));
+      const settings = setDiff ? { ...(L.settings || {}), ...setDiff } : L.settings;
+      // 正解の分かった宣言の筆跡を数字の見本に加える（アプリの addCorrections と同じ。訂正を当てる前の編成から）
+      let templates = L.templates, learned = 0;
+      const before = organizeWith(L.corr.items, L.pins, settings, L.templates);
+      const lr = E.learnDigits([...E.pastCheckCorrections(L.corr, L.templates), ...fresh], before.notes.map(n => n.manifest), before.items, L.templates, before.format);
+      if (lr.added) { templates = { ...(L.templates || { version: 1 }), templates: lr.templates }; learned = lr.added; }
+      const allItems = items.concat(fresh);
+      staged.ops = ops;
+      const pins = ops.length ? applyOps(allItems, L.pins, settings, templates) : L.pins;
+      const res = organizeWith(allItems, pins, settings, templates);
+      saveRecCache();
+
+      const files = [];   // [パス, 中身（null は削除）]
+      const put = (p, text) => files.push([L.files.get(nfc(p))?.path || p, text]);
+      if (canon(allItems) !== canon(L.corr.items)) put("corrections.json", E.appleJSON({ ...L.corr, items: allItems }));
+      if (pins !== L.pins) put("pins.json", E.appleJSON(pins));
+      if (setDiff && canon(settings) !== canon(L.settings)) put("settings.json", E.appleJSON(settings));
+      if (learned) put("config/digit-templates.json", E.appleJSON(templates));
+      let changedNotes = 0;
+      const keep = new Set();
+      for (const { path, manifest } of res.notes) {
+        const p = nfc(path + "/manifest.json"); keep.add(p);
+        const b = L.base.get(manifest.id);
+        if (b && nfc(b.path) === p && canon(b.m) === canon(manifest)) continue;
+        put(p, E.appleJSON(manifest)); changedNotes += 1;
+      }
+      for (const b of L.base.values()) if (!keep.has(nfc(b.path))) { files.push([b.path, null]); changedNotes += 1; }
+      if (changedNotes) {
+        const rep = E.buildReport([...L.base.values()].map(b => b.m), res, new Date());
+        put(`reports/${rep.id}.json`, E.appleJSON(rep.json));
+      }
+      if (!files.length) { clearStaged(); toast("変更はありませんでした"); await loadAll(); render(); return; }
+      const parts = [];
+      if (canon(allItems) !== canon(L.corr.items)) parts.push(`訂正 ${add.length + delKeys.length + edits.length} 件`);
+      if (ops.length) parts.push(`送付・書き出し ${ops.length} 件`);
+      if (setDiff) parts.push("設定");
+      if (learned) parts.push(`数字の見本 ${learned} 件を学習`);
+      parts.push(`ノート ${changedNotes} 件を整理し直し`);
+      const message = parts.join("、") + "（ブラウザ）";
+      const tree = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree,
+        tree: files.map(([path, text]) => text === null ? { path, mode: "100644", type: "blob", sha: null } : { path, mode: "100644", type: "blob", content: text }) }) });
+      const commit = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message, tree: tree.sha, parents: [L.head.sha] }) });
+      try { await api(repoPath(`/git/refs/heads/${BRANCH}`), { method: "PATCH", body: JSON.stringify({ sha: commit.sha, force: false }) }); }
+      catch (e) { if ((e.status === 422 || e.status === 409) && attempt < 2) continue; throw e; }
+      clearStaged();
+      toast(`保存しました（${message.replace("（ブラウザ）", "")}）`, 4000);
       await loadAll(); render();
       return;
     }
-  } catch (e) { toast("保存できません: " + e.message, 6000); }
-  finally { $("#save").disabled = false; }
+  } catch (e) { toast("保存できません: " + e.message, 6000); staged.ops = ops; orgKey = null; render(); }
+  finally { $("#save").disabled = false; $("#head").textContent = ""; }
 }
-function sortKeys(o) { if (!o || typeof o !== "object") return o; const r = {}; for (const k of Object.keys(o).sort()) r[k] = sortKeys(o[k]); return r; }
+function clearStaged() { staged.add = []; staged.del.clear(); staged.edit.clear(); staged.ops = []; staged.settings = null; renderStaged(); }
+
+// ---------- ダウンロード ----------
+function download(name, bytes, mime) {
+  const u = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  const a = document.createElement("a"); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 10000);
+}
+const resNote = id => L.res.notes.find(n => n.manifest.id === id)?.manifest;
+function downloadNote(id) {
+  const nb = resNote(id); if (!nb) return;
+  download(E.sanitize(nb.title) + ".pdf", R.notePDF(nb, L.res.items, L.res.timeZone, null, L.res.format), "application/pdf");
+}
+function downloadBinder(binder) {
+  const members = L.res.notes.map(n => n.manifest).filter(n => n.binder === binder && n.kind === "lettered");
+  if (!members.length) return;
+  download(E.sanitize(members[0].binderTitle ?? "バインダ") + ".pdf", R.binderPDF(members, L.res.items, L.res.timeZone, null, L.res.format), "application/pdf");
+}
+function downloadPage(noteId, pageId, kind) {
+  const nb = resNote(noteId), p = nb?.pages.find(x => x.id === pageId); if (!p) return;
+  const stem = p.file ?? p.id;
+  if (kind === "svg") download(stem + ".svg", R.pageSVGFile(nb, p, L.res.items, L.res.format), "image/svg+xml");
+  else if (kind === "replace") download("差し替え_" + stem + ".pdf", R.notePDF(nb, L.res.items, L.res.timeZone, [p], L.res.format), "application/pdf");
+  else download(stem + ".pdf", R.pagePDF(nb, p, L.res.items, L.res.timeZone, L.res.format), "application/pdf");
+}
+// 送るファイル（PDF か .goodnotes。設定の「送る形式」）
+function downloadSending(id, format) {
+  const notes = L.res.notes.map(n => n.manifest);
+  const set = E.sendingSet(notes, id);
+  if (!set) return toast("送るページがありません");
+  const f = R.sendingFile(set, L.res.items, L.res.timeZone, format || effectiveSettings()?.sendFormat || "pdf", L.res.format);
+  download(f.name, f.bytes, f.mime);
+}
 
 // ---------- 画面 ----------
 function findPage(key) {
@@ -450,10 +520,10 @@ function findPage(key) {
 }
 function renderTree() {
   const pend = n => (n.pending || []).length;
-  let h = "";
+  let h = statusBar();
   for (const b of L.binders) {
     if (!b.notes.some(vis)) continue;
-    h += `<div class="binder"><span>${esc(b.title)}</span>${b.kind === "lettered" && b.notes.some(x => x.id === sel.note) ? `<span><button class="link" data-rename-binder="${esc(b.id)}">名前</button> <button class="link" data-rebind="${esc(b.symbol)}" title="この時刻より後の ${esc(b.symbol)} を新しいバインダにする">付け替え</button></span>` : ""}</div>`;
+    h += `<div class="binder"><span>${esc(b.title)}</span>${b.kind === "lettered" && b.notes.some(x => x.id === sel.note) ? `<span><button class="link" data-rename-binder="${esc(b.id)}">名前</button> <button class="link" data-rebind="${esc(b.symbol)}" title="この時刻より後の ${esc(b.symbol)} を新しいバインダにする">付け替え</button> <button class="link" data-dl-binder="${esc(b.id)}" title="バインダの PDF（ノートごとのしおりつき）">PDF</button></span>` : ""}</div>`;
     for (const n of b.notes.filter(vis)) {
       const cnt = n.pages.filter(p => !p.excluded).length;
       h += `<div class="note ${sel.note === n.id ? "on" : ""}" data-note="${esc(n.id)}"><span>${esc(n.title)}</span><span class="mute">${pend(n) ? `<span class="warn">●</span> ` : ""}${cnt}</span></div>`;
@@ -466,24 +536,26 @@ async function render() {
   derive();
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   { const k = allPending().filter(q => !pendingDone(q)).length; $("#pendN").textContent = k || ""; }
+  { const k = pendingSends().length; $("#sendN").textContent = k || ""; }
   renderTree();
   const v = $("#view");
   if (tab === "pending") return v.innerHTML = viewPending();
   if (tab === "corr") return v.innerHTML = viewCorr();
+  if (tab === "send") return v.innerHTML = viewSend();
+  if (tab === "settings") return v.innerHTML = viewSettings();
   if (tab === "reports") return v.innerHTML = await viewReports();
-  if (tab === "trash") { if (!L.strokes) { v.innerHTML = `<p class="mute">読み込み中…</p>`; await loadStrokes(); } return v.innerHTML = viewTrash(); }
-  if (tab === "raw") { if (!L.strokes) { v.innerHTML = `<p class="mute">読み込み中…</p>`; await loadStrokes(); } return v.innerHTML = viewRaw(); }
+  if (tab === "trash") return v.innerHTML = viewTrash();
+  if (tab === "raw") return v.innerHTML = viewRaw();
   const note = L.notes.find(n => n.id === sel.note) || L.binders[0]?.notes.at(-1);
   if (!note) return v.innerHTML = `<p class="mute">ノートがありません</p>`;
   sel.note = note.id; renderTree();
-  if (!L.strokes) { v.innerHTML = `<p class="mute">読み込み中…</p>`; await loadStrokes(); }
   v.innerHTML = sel.page ? viewPage(note) : viewNote(note);
 }
 
 function viewNote(n) {
   const b = L.binders.find(x => x.id === n.binder);
   let h = `<h2>${esc(n.title)}<button class="link" data-rename-note="${esc(n.id)}">名前</button>${n.excluded ? `<span class="mute" style="font-size:14px;font-weight:400">ゴミ箱</span><button class="link" data-restore-note="${esc(n.id)}">戻す</button>` : `<button class="link" data-exclude-note="${esc(n.id)}">ゴミ箱へ</button>`}</h2>`;
-  h += `<div class="mute">${esc(b?.title || "")} · ${n.pages.length} 枚 · ${fmtTime(keyTime(n.opened))}${n.closed ? ` – ${fmtTime(keyTime(n.closed))}` : ""}</div>`;
+  h += `<div class="mute">${esc(b?.title || "")} · ${n.pages.length} 枚 · ${fmtTime(keyTime(n.opened))}${n.closed ? ` – ${fmtTime(keyTime(n.closed))}` : ""}${n.exported ? " · 書き出し済み" : ""} · <button class="link" data-dl-note="${esc(n.id)}">PDF</button></div>`;
   { const k = (n.pending || []).filter(q => !pendingDone({ ...q, note: n })).length; if (k) h += `<p><button class="link warn" data-tab="pending">要確認 ${k} 件</button></p>`; }
   const others = L.notes.filter(x => x.id !== n.id && !x.excluded);
   h += `<div class="bar"><button data-pick>${picking ? "選択をやめる" : "選択"}</button>`;
@@ -493,7 +565,7 @@ function viewNote(n) {
   h += `</div><div class="grid">`;
   n.pages.forEach((p, i) => {
     if (!vis(p)) return;
-    h += `<div class="card ${picked.has(p.id) ? "picked" : ""}" draggable="${!picking}" data-page="${esc(p.id)}">${pageSVG(p, L.strokes)}<div class="cap"><span>${i + 1}${p.number ? ` · p.${esc(p.number)}` : ""}${p.preview ? `<span class="tag">未同期</span>` : ""}</span></div></div>`;
+    h += `<div class="card ${picked.has(p.id) ? "picked" : ""}" draggable="${!picking}" data-page="${esc(p.id)}">${pageSVG(p, L.strokes)}<div class="cap"><span>${i + 1}${p.number ? ` · p.${esc(p.number)}` : ""}${p.preview ? `<span class="tag" title="保存すると、この内容で manifest を書き直します">変更あり</span>` : ""}</span></div></div>`;
   });
   return h + `</div>`;
 }
@@ -515,7 +587,7 @@ function viewPage(n) {
   if (join) h += `<button data-act="join" data-pid="${esc(p.id)}" title="${esc(join.label)}">前のページとつなぐ</button>`;
   h += `</div><details class="more"><summary>宣言を足す</summary><div class="bar"><select id="declV" style="max-width:240px">${declOptions()}</select><input id="declIn" size="5" placeholder="Γ3"><button data-act="declare" data-pid="${esc(p.id)}">ここに足す</button></div></details>`;
   h += `</div><div class="side">`;
-  h += `<div class="row"><label>作成</label>${fmtTime(keyTime(p.created))}${p.preview ? `<span class="tag">未同期</span>` : ""}</div>`;
+  h += `<div class="row"><label>作成</label>${fmtTime(keyTime(p.created))}${p.preview ? `<span class="tag" title="保存すると、この内容で manifest を書き直します">変更あり</span>` : ""}</div>`;
   h += `<div class="row"><label>ページ番号</label><input id="pNum" size="5" value="${esc(p.number || "")}"> <button data-act="number" data-key="${esc(key)}">設定</button></div>`;
   const o = p.orientation || 0;
   h += `<div class="row"><label>向き</label><button data-act="orient" data-key="${esc(key)}" data-v="${(o + 270) % 360}" title="左に回す">↺</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 90) % 360}" title="右に回す">↻</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 180) % 360}">上下</button></div>`;
@@ -523,6 +595,7 @@ function viewPage(n) {
   h += `<div class="row"><details class="more" style="margin:0"><summary>その他</summary>`;
   h += `<div class="row"><label>別のノートへ移す</label><select id="pMove">${notes.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select> <button data-act="move" data-key="${esc(key)}">移す</button></div>`;
   h += `<div class="row"><label>並べ替え</label><select id="pAfter">${others.map(x => `<option value="${esc(x.strokes?.[0] || x.created)}">${n.pages.indexOf(x) + 1} 枚目の後</option>`).join("")}</select> <button data-act="after" data-key="${esc(key)}">移す</button></div>`;
+  h += `<div class="row"><label>ファイル</label><button class="link" data-dl-page="${esc(n.id)}|${esc(p.id)}|pdf">PDF</button> <button class="link" data-dl-page="${esc(n.id)}|${esc(p.id)}|svg">SVG</button> ${p.sent || p.frozen ? `<button class="link" data-dl-page="${esc(n.id)}|${esc(p.id)}|replace" title="送付・書き出しのあとで、このページだけを差し替える PDF">差し替え用</button> ` : ""}<span class="mute">${esc(p.file || "")}</span></div>`;
   const src = [...new Set((p.strokes || []).map(id => L.rawOf?.get(id)).filter(Boolean))];
   h += `<div class="row"><label>生データ</label>${src.map(x => `<code>${esc(x)}</code>`).join("<br>") || "—"}</div></details></div>`;
   return h + `</div></div>`;
@@ -552,7 +625,7 @@ function joinAction(n, i) {
 const isDecl = v => v === "close" || v === "check" || /^[ΓΔΘΛΞΠΣΥΦΨΩ]?\d{1,4}$/.test(v);
 function localISO(d) {
   const p = x => String(x).padStart(2, "0"), o = -d.getTimezoneOffset(), sg = o >= 0 ? "+" : "-";
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00${sg}${p(Math.floor(Math.abs(o) / 60))}:${p(Math.abs(o) % 60)}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sg}${p(Math.floor(Math.abs(o) / 60))}:${p(Math.abs(o) % 60)}`;
 }
 
 function allPending() {
@@ -627,6 +700,66 @@ async function reportDetail(sha) {
   }
   const pend = Array.isArray(r.pending) ? r.pending : [];
   if (pend.length) h += `<div style="margin-top:6px">${pend.map(q => `<div class="warn">${esc(q.reason || q.kind)}</div>`).join("")}</div>`;
+  return h;
+}
+
+// ---------- 送付・書き出し ----------
+const EXPORT_KIND = { plainClosed: "閉じた正式ノート", miscFirst: "なんでもノート（月の初回）", miscDiff: "なんでもノート（追加分）", binderFirst: "バインダ（初回）", binderDiff: "バインダ（追加分）" };
+const pendingSends = () => E.pendingExports(L.res.notes.map(n => n.manifest), L.res.openNote, new Date(), L.res.timeZone);
+function viewSend() {
+  const list = pendingSends();
+  const fmt = effectiveSettings()?.sendFormat || "pdf";
+  let h = `<h2>送付・書き出し</h2><p class="mute">送る形式: ${fmt === "goodnotes" ? "GoodNotes（.goodnotes）" : "PDF"}（<button class="link" data-tab="settings">設定</button>）。ファイルを受け取ってから「送付済みにする」と、そのページが固定されます（保存で反映）。</p>`;
+  if (!list.length) h += `<p class="mute">送るものはありません</p>`;
+  else {
+    h += `<table><tr><th>対象</th><th>種類</th><th>ページ</th><th></th></tr>`;
+    for (const x of list) {
+      const plain = x.kind === "plainClosed";
+      h += `<tr><td>${esc(x.title)}</td><td>${esc(EXPORT_KIND[x.kind] || x.kind)}</td><td>${x.pageCount}</td><td style="white-space:nowrap">`;
+      h += `<button data-send-dl="${esc(x.targetId)}">${fmt === "goodnotes" ? ".goodnotes" : "PDF"} を受け取る</button> `;
+      h += `<button data-send-dl="${esc(x.targetId)}" data-format="${fmt === "goodnotes" ? "pdf" : "goodnotes"}" class="link">${fmt === "goodnotes" ? "PDF" : ".goodnotes"}</button> `;
+      h += plain ? `<button class="primary" data-export="${esc(x.targetId)}" title="書き出した内容で固定します">書き出し済みにする</button>`
+        : `<button class="primary" data-sent="${esc(x.targetId)}" title="このページを送付済みとして固定します">送付済みにする</button>`;
+      h += `</td></tr>`;
+    }
+    h += `</table>`;
+  }
+  if (staged.ops.length) h += `<p class="mute">未保存: ${staged.ops.map(o => `${esc(o.title)} を${o.kind === "sent" ? "送付済み" : "書き出し済み"}に`).join("、")} <button class="link" data-undo-ops>やめる</button></p>`;
+  const frozen = (L.effPins?.frozen || []).length, sent = (L.effPins?.sent || []).length;
+  h += `<p class="mute" style="margin-top:18px">固定済み: 書き出し ${frozen} 冊・送付 ${sent} 回（pins.json）</p>`;
+  return h;
+}
+
+// ---------- 設定 ----------
+const SETTING_FIELDS = [
+  ["noteGapHours", "ノートを自動で閉じる間隔（時間）", "これより長く空けたら、今のノートを閉じる（閉じ忘れの救済）"],
+  ["epochGapMinutes", "節目とみなす空白（分）", "区切りの判定はこれより先の筆記を見ない"],
+  ["layoutMinGapSeconds", "区切り候補の最小の間隔（秒）", ""],
+  ["layoutNewPageScore", "別の紙を重ねた疑いのスコア", "これ以上の重なりは要確認に出す"],
+  ["layoutContinueScore", "続きとみなすスコア", ""],
+  ["longCommandStrokeCells", "長すぎる宣言の線（セル）", "これより長い線を含む宣言は警告"],
+  ["digitMaxDistance", "数字認識: 一致とみなす距離の上限", ""],
+  ["digitMinConfidence", "数字認識: 要確認にする確信度", "これ未満なら要確認"],
+];
+function viewSettings() {
+  const s = E.loadSettings(effectiveSettings());
+  let h = `<h2>設定 <span class="mute" style="font-size:13px;font-weight:400">settings.json</span></h2><table>`;
+  for (const [k, label, note] of SETTING_FIELDS)
+    h += `<tr><td>${esc(label)}${note ? `<div class="mute" style="font-size:12px">${esc(note)}</div>` : ""}</td><td><input data-setting="${k}" type="number" step="any" size="6" value="${esc(s[k])}"></td><td class="mute">既定 ${esc(E.DEFAULT_SETTINGS[k])}</td></tr>`;
+  h += `<tr><td>送る形式</td><td><select data-setting="sendFormat">${[["pdf", "PDF（線を焼き込む）"], ["goodnotes", "GoodNotes（線を消せる）"]].map(([v, t]) => `<option value="${v}" ${s.sendFormat === v ? "selected" : ""}>${t}</option>`).join("")}</select></td><td></td></tr>`;
+  h += `<tr><td>紙</td><td>${esc(s.paperFormatId)}</td><td></td></tr></table>`;
+  h += `<p class="mute">変えると、保存のときに全体を整理し直します（送付・書き出し済みのページは変わりません）。編成 ${L.orgMs ?? "—"} ms。</p>`;
+  return h;
+}
+
+// ---------- いまの状態（時刻で当てる訂正） ----------
+function statusBar() {
+  const open = L.notes.find(n => n.id === L.res?.openNote);
+  let h = `<div class="status"><div class="mute" style="font-size:12px">いま開いているノート</div><div>${open ? `<button class="link" data-note="${esc(open.id)}">${esc(open.title)}</button>` : `<span class="mute">なし</span>`}</div>`;
+  if (L.res?.pendingCommand) h += `<div class="warn" style="font-size:12px">確定していない宣言があります</div>`;
+  h += `<div class="bar" style="margin-top:4px">`;
+  if (open) h += `<button data-now="close" title="この時刻でノートを閉じる（次の筆記はなんでもノートへ）">閉じる</button>`;
+  h += `<button data-now="check" title="次の筆記から新しいページ">新しいページ</button><button data-now="open" title="この時刻から新しいノート（01・Γ01 など）">新しいノート</button></div></div>`;
   return h;
 }
 
@@ -762,6 +895,35 @@ document.addEventListener("click", async ev => {
     return restore(c => c.pageOf && keys.has(c.pageOf)); }
   if (d.trashPage) { const [nid, pid] = d.trashPage.split("|"); tab = "notes"; sel = { note: nid, page: pid }; return render(); }
   if (d.report) { openReport = openReport === d.report ? null : d.report; return render(); }
+  if (d.dlNote) return downloadNote(d.dlNote);
+  if (d.dlBinder) return downloadBinder(d.dlBinder);
+  if (d.dlPage) { const [nid, pid, kind] = d.dlPage.split("|"); return downloadPage(nid, pid, kind); }
+  if (d.sendDl) return downloadSending(d.sendDl, d.format);
+  if (d.sent || d.export) {
+    const id = d.sent || d.export, x = pendingSends().find(y => y.targetId === id);
+    if (d.export && !confirm(`「${x?.title || id}」を書き出し済みにします。以後このノートは変わりません。`)) return;
+    staged.ops.push({ kind: d.sent ? "sent" : "export", id, at: new Date().toISOString(), title: x?.title || id });
+    renderStaged(); return render();
+  }
+  if ("undoOps" in d) { staged.ops = []; renderStaged(); return render(); }
+  if (d.now) {
+    const at = localISO(new Date());
+    if (d.now === "close") return stage({ time: at, write: "close" });
+    if (d.now === "check") return stage({ time: at, write: "check" });
+    const v = (prompt("この時刻から始めるノート（01 で新しい正式ノート、Γ01 で Γ の新しいノート、Γ3 で Γ の 3 番目に戻る）", "01") || "").trim();
+    if (!v) return; if (!isDecl(v) || v === "close" || v === "check") return toast("例: 01・Γ01・Γ3");
+    return stage({ time: at, write: v });
+  }
+});
+document.addEventListener("change", e => {
+  const k = e.target.dataset?.setting; if (!k) return;
+  const v = k === "sendFormat" ? e.target.value : +e.target.value;
+  if (k !== "sendFormat" && !(isFinite(v) && v >= 0)) return toast("0 以上の数");
+  const base = E.loadSettings(L.settings);
+  staged.settings = { ...(staged.settings || {}), [k]: v };
+  for (const key of Object.keys(staged.settings)) if (staged.settings[key] === base[key] && (L.settings || {})[key] !== undefined) delete staged.settings[key];
+  if (!Object.keys(staged.settings).length) staged.settings = null;
+  renderStaged(); render();
 });
 document.addEventListener("input", e => {
   if (e.target.id !== "cut") return;
@@ -808,12 +970,12 @@ document.addEventListener("drop", e => {
 });
 document.addEventListener("dragend", () => { dragId = null; document.querySelectorAll(".card.drop").forEach(x => x.classList.remove("drop")); });
 $("#save").onclick = save;
-$("#discard").onclick = () => { staged.add = []; staged.del.clear(); staged.edit.clear(); renderStaged(); render(); };
+$("#discard").onclick = () => { clearStaged(); render(); };
 // ヘッダの「…」: あまり使わない画面と設定
 $("#more").onclick = e => {
   e.stopPropagation();
   const m = $("#menu");
-  m.innerHTML = `<button data-tab="corr">訂正の履歴</button><button data-tab="reports">取り込みの記録</button><button data-tab="raw">生データ</button><hr>`
+  m.innerHTML = `<button data-tab="corr">訂正の履歴</button><button data-tab="reports">取り込みの記録</button><button data-tab="raw">生データ</button><button data-tab="settings">設定</button><hr>`
     + `<button data-reload>再読み込み</button><button class="danger" data-logout>トークンを消す</button>`
     + (L.head ? `<div class="info">最終更新 ${esc(fmtTime(L.head.date))}</div>` : "");
   m.style.display = "block";
@@ -836,7 +998,7 @@ document.addEventListener("keydown", e => {
 
 async function start() {
   if (!conf.token) { $("#login").hidden = false; $("#repoIn").value = conf.repo; return; }
-  try { await loadAll(); $("#login").hidden = true; $("#app").hidden = false; render(); }
+  try { await loadRecCache(); await loadAll(); $("#login").hidden = true; $("#app").hidden = false; render(); }
   catch (e) { $("#login").hidden = false; $("#app").hidden = true; $("#repoIn").value = conf.repo; $("#loginErr").textContent = e.status === 401 ? "トークンが無効です" : e.status === 404 ? "リポジトリが見つかりません" : e.message; }
 }
 $("#go").onclick = () => { localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t); $("#loginErr").textContent = ""; start(); };
