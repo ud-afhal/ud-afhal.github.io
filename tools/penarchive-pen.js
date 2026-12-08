@@ -264,10 +264,9 @@ class PenLink {
     this.deframer = new Deframer();
     this.wq = Promise.resolve(); this.rq = Promise.resolve();
     this.version = null; this.setting = null; this.maxForce = 256;
-    this.waiters = []; this.onEvent = null; this.closed = false; this.realtimeStrokes = 0;
+    this.waiters = []; this.onEvent = null; this.closed = false;
   }
   static supported() { return typeof navigator !== "undefined" && !!navigator.bluetooth && typeof navigator.bluetooth.requestDevice === "function"; }
-  /** 失敗した段階が分かるように、各段階を記録して、エラーに段階の名前を付ける */
   /** 失敗した段階をエラーの文に付ける（ブラウザによってはエラーが数値だけなので） */
   async step(name, fn) {
     try { return await fn(); }
@@ -366,11 +365,8 @@ class PenLink {
     } catch (e) { error = e; }
     return { strokes: got, notes, error };
   }
-  /** リアルタイムの筆跡を送ってもらう（UsingNoteAll、0x11）。診断だけで使う */
-  async requestRealtime() {
-    this.send([0x11, 2, 0, 0xff, 0xff]);
-    await this.wait(p => p[0] === 0x91, 5000).catch(() => this.log("リアルタイム送信の設定に応答がありませんでした（続けます）"));
-  }
+  // リアルタイム送信（UsingNote、0x11）は頼まない。頼むとペンは接続中の筆跡を本体に残さずに送ってくるが、
+  // 頼まなければ接続中に書いた筆跡も本体に残る（2026-12-09 に実機で確認）。このページは本体から取り込むだけにする
   disconnect() { try { if (this.device?.gatt?.connected) this.device.gatt.disconnect(); } catch {} this.closed = true; }
 
   // --- 内部 ---
@@ -390,11 +386,9 @@ class PenLink {
     if (!p.length) return;
     if (p[0] === CMD.EVENT_POWER_OFF) { this.emit({ type: "poweroff" }); this.fail(new Error("ペンの電源が切れました")); return; }
     if (p[0] === CMD.EVENT_BATT_ALARM) { this.emit({ type: "battery", level: p[3] }); return; }
-    // リアルタイムの書き始め（0x69 = 新しい形式、0x63 の先頭 0 = 古い形式）。診断で数えるだけ
-    if (p[0] === 0x69 || (p[0] === 0x63 && p[3] === 0)) { this.realtimeStrokes += 1; this.emit({ type: "realtime", count: this.realtimeStrokes }); return; }
     const i = this.waiters.findIndex(w => w.match(p));
     if (i >= 0) { const w = this.waiters.splice(i, 1)[0]; clearTimeout(w.timer); w.resolve(p); }
-    // 待っていないパケット（リアルタイムの筆跡など）は捨てる
+    // 待っていないパケットは捨てる
   }
   wait(match, ms) {
     return new Promise((resolve, reject) => {
@@ -436,7 +430,7 @@ function view() {
       + `iPad・iPhone の Safari や Chrome、Mac の Safari、Firefox では使えません。iPad では、これまでどおりアプリで取り込んでください。</div></div>`;
   }
   h += `<p class="mute">ペン先を押してペンを起こし、「ペンを選んで取り込む」を押して、一覧から「Neosmartpen」を選びます（登録は要りません。${IOS ? "iPad・iPhone では近くの機器がすべて出るので、スクロールして探してください。" : ""}）。`
-    + `ペン本体に残っている筆跡を受け取って保存し、接続を切ります。ペン本体のデータは消さず、取り込み済みの筆跡は加えません。`
+    + `ペン本体に残っている筆跡を受け取って保存し、接続を切ります。ペン本体のデータは消さず、取り込み済みの筆跡は加えません。このページにつないでいる間に書いた筆跡もペン本体に残るので、次の取り込みで入ります。`
     + `iPad のアプリがペンにつながっていると一覧に出ません。終わるまでこのページを開いたままにしてください。</p>`;
   if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
   h += `<div class="bar" style="margin:10px 0">`;
@@ -465,7 +459,6 @@ function view() {
       + (r.clockCorrected ? `・ペン時計を補正 ${r.clockCorrected} 画` : "") + `</div>`
       + (r.message ? `<div class="mute" style="font-size:13px">${escH(r.message)}</div>` : "") + `</div>`;
   }
-  h += diagView();
   if (ui.log.length) h += `<details class="more"><summary>通信の記録</summary><pre style="font-size:12px;white-space:pre-wrap">${escH(ui.log.join("\n"))}</pre></details>`;
   return h;
 }
@@ -526,71 +519,6 @@ function askPin(remaining) {
   const prev = ui.phase; ui.phase = "pin"; ui.pinAsk = { remaining }; refresh();
   setTimeout(() => document.getElementById("penPin")?.focus(), 0);
   return new Promise((res, rej) => { pinResolve = res; pinReject = rej; }).finally(() => { ui.phase = prev; ui.pinAsk = null; refresh(); });
-}
-
-// ---------- 診断: 接続中に書いた筆跡はペン本体に残るか ----------
-// 1. つないで、いまペン本体にある筆跡を数える（保存しない・消さない）。リアルタイム送信を頼み、接続したまま待つ
-// 2. 書いてもらったあと、切ってつなぎ直し、ペン本体にある筆跡を数え直す。増えた分 = 接続中に書いて本体に残った分
-const diag = { realtimeOn: true, phase: "idle", link: null, device: null, before: null, realtime: 0, added: null, error: "" };
-const strokeIds = strokes => new Set(strokes.map(c => makeStroke(c).id));
-async function diagStart(realtimeOn = true) {
-  if (running) return; running = true;
-  const link = new PenLink(log); diag.link = link; ui.link = link;
-  const connecting = link.connect();
-  Object.assign(diag, { realtimeOn, phase: "connecting", before: null, realtime: 0, added: null, error: "" }); refresh();
-  try {
-    await authorize(link, await connecting);
-    diag.device = link.device;
-    const got = await link.fetchOffline(() => {});
-    if (got.error) throw got.error;
-    diag.before = strokeIds(got.strokes);
-    log(`診断: いまペン本体にある筆跡 ${diag.before.size} 画`);
-    link.onEvent = e => { if (e.type === "realtime") { diag.realtime = e.count; refresh(); } else if (e.type === "disconnected" && diag.phase === "writing") { diag.error = "書いている途中で接続が切れました。もう一度 1 からやり直してください。"; diag.phase = "idle"; refresh(); } };
-    if (realtimeOn) await link.requestRealtime(); else log("診断: リアルタイム送信は頼みません（つないだまま待ちます）");
-    diag.phase = "writing";
-  } catch (e) { link.disconnect(); diag.phase = "idle"; diag.error = describeError(e); }
-  finally { running = false; ui.link = null; refresh(); }
-}
-async function diagFinish(pick = false) {
-  if (running) return; running = true;
-  const old = diag.link; diag.realtime = old?.realtimeStrokes ?? diag.realtime;
-  if (old) { old.onEvent = null; old.disconnect(); }
-  const link = new PenLink(log); diag.link = link; ui.link = link;
-  const connecting = pick ? link.connect() : new Promise(r => setTimeout(r, 3000)).then(() => link.connect(diag.device));
-  diag.phase = "checking"; diag.error = ""; refresh();
-  try {
-    await authorize(link, await connecting);
-    const got = await link.fetchOffline(() => {});
-    if (got.error) throw got.error;
-    const after = strokeIds(got.strokes);
-    diag.added = [...after].filter(id => !diag.before.has(id)).length;
-    log(`診断: 接続中に届いた ${diag.realtime} 画、つなぎ直したあとペン本体で増えていた ${diag.added} 画`);
-    diag.phase = "done";
-  } catch (e) { diag.phase = "retry"; diag.error = describeError(e) + "。「ペンを選び直して確かめる」で続けられます。"; }
-  finally { link.disconnect(); running = false; ui.link = null; refresh(); }
-}
-function diagView() {
-  const busy = ["connecting", "checking"].includes(diag.phase);
-  let h = `<details class="more" ${diag.phase !== "idle" ? "open" : ""}><summary>診断: 接続中に書いた筆跡はペン本体に残るか</summary>`
-    + `<p class="mute" style="font-size:14px">ペンのデータは消さず、GitHub にも保存しません。① で接続したまま数画書き、② を押します。終わったら、ふつうの「取り込む」で取り込めます。</p><div class="bar">`;
-  h += `<button data-pen-act="diag1" ${busy || running ? "disabled" : ""}>① つないで始める</button> `;
-  h += `<button data-pen-act="diag1quiet" ${busy || running ? "disabled" : ""}>①′ リアルタイム送信を頼まずに始める</button> `;
-  h += `<button data-pen-act="diag2" ${diag.phase === "writing" ? "" : "disabled"}>② 書き終えた（つなぎ直して確かめる）</button>`;
-  if (diag.phase === "retry") h += ` <button data-pen-act="diag2pick">ペンを選び直して確かめる</button>`;
-  h += `</div>`;
-  if (busy) h += `<p><b>${diag.phase === "connecting" ? "つないでいます…（いまペン本体にある筆跡を数えています）" : "切ってつなぎ直し、ペン本体の筆跡を数え直しています…"}</b></p>`;
-  if (diag.phase === "writing") h += `<p><b>接続しています。ペンで数画書いてから ② を押してください。</b> ペンから届いた画: ${diag.realtime}${diag.realtimeOn ? "" : "（リアルタイム送信は頼んでいません）"}</p>`;
-  if (diag.phase === "done") {
-    const n = diag.realtime, m = diag.added;
-    const verdict = !diag.realtimeOn ? (m > 0 ? `リアルタイム送信を頼まなければ、接続中に書いた筆跡はペン本体に残りました（${m} 画）。` : "リアルタイム送信を頼まなくても、接続中に書いた筆跡はペン本体に残りませんでした（書いた画数とあわせて確かめてください）。")
-      : n === 0 ? "接続中の筆跡が届かなかったので判定できません（接続中に書いたか確かめてください）。"
-      : m === 0 ? "接続中に書いた筆跡は、ペン本体に残りませんでした（リアルタイムで送られるだけ）。"
-      : m >= n ? "接続中に書いた筆跡も、ペン本体に残っていました。"
-      : "接続中に書いた筆跡の一部だけがペン本体に残っていました。";
-    h += `<div class="status"><b>${verdict}</b><div class="mute" style="font-size:13px">接続中にペンから届いた画 ${n}・つなぎ直したあとペン本体で増えていた画 ${m}（最初にあった ${diag.before?.size ?? 0} 画）</div></div>`;
-  }
-  if (diag.error) h += `<p class="warn">${escH(diag.error)}</p>`;
-  return h + `</details>`;
 }
 
 /** 控えの受信分を、最新の main に 1 つのコミットで保存する（raw と、それに合わせた manifest・レポート） */
@@ -655,10 +583,6 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
     try { await savePending(); ui.phase = "done"; } catch (x) { ui.phase = "error"; ui.error = "保存できません（控えは残っています）: " + x.message; }
     refresh();
   }
-  else if (a === "diag1") diagStart(true);
-  else if (a === "diag1quiet") diagStart(false);
-  else if (a === "diag2") diagFinish(false);
-  else if (a === "diag2pick") diagFinish(true);
   else if (a === "drop") { if (confirm("このブラウザの控え（まだ保存していない受信分）を捨てますか。ペン本体のデータは残っています。")) { clearPending(); refresh(); } }
 });
 if (typeof document !== "undefined") document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target?.id === "penPin") document.querySelector('[data-pen-act="pin"]')?.click(); });
