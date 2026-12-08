@@ -32,14 +32,14 @@ button.primary:hover:not(:disabled) { background:#000; }
 button.link { border:none; padding:0; color:var(--acc); background:none; text-decoration:underline; }
 button.link:hover { color:var(--visited); background:none; }
 input, select { border:1px solid var(--line); background:#fff; border-radius:2px; padding:3px 6px; }
-header { display:flex; align-items:center; gap:18px; padding:8px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; flex-wrap:wrap; }
-header .brand { display:flex; align-items:center; gap:10px; color:var(--fg); text-decoration:none; font-weight:600; }
-header .brand img { display:block; height:34px; width:auto; }
-header nav { display:flex; gap:18px; }
-header nav button { border:none; padding:0; background:none; color:var(--acc); text-decoration:underline; font-size:16px; }
-header nav button:hover { background:none; color:var(--visited); }
-header nav button.on { color:var(--fg); text-decoration:none; font-weight:700; }
-header .grow { flex:1; }
+header:not(.site-header) { display:flex; align-items:center; gap:18px; padding:8px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; flex-wrap:wrap; }
+header:not(.site-header) .brand { display:flex; align-items:center; gap:10px; color:var(--fg); text-decoration:none; font-weight:600; }
+header:not(.site-header) .brand img { display:block; height:34px; width:auto; }
+header:not(.site-header) nav { display:flex; gap:18px; }
+header:not(.site-header) nav button { border:none; padding:0; background:none; color:var(--acc); text-decoration:underline; font-size:16px; }
+header:not(.site-header) nav button:hover { background:none; color:var(--visited); }
+header:not(.site-header) nav button.on { color:var(--fg); text-decoration:none; font-weight:700; }
+header:not(.site-header) .grow { flex:1; }
 #staged { display:none; align-items:center; gap:8px; }
 #staged.on { display:flex; }
 .mute { color:var(--mute); }
@@ -81,10 +81,18 @@ tr.put td { background:var(--soft); }
 #msg.error { background:var(--warn); }
 @media (max-width:900px) { #wrap { display:block; } #pv { position:static; height:80vh; border-left:none; border-top:1px solid var(--line); } }
 @media (max-width:700px) { main { padding:12px; } }
+/* ホームページと同じヘッダ（style.css の .site-header と同じ見た目。ダークモードでも変えない） */
+.site-header { padding:10px 16px 0; border-bottom:1px solid #8d8585; background:#f5eded; color:#202020; font:16px/1.55 Arial, "Yu Gothic", "Meiryo", sans-serif; }
+.site-brand { display:inline-block; margin:0 0 8px; color:#202020; text-decoration:none; }
+.site-brand img { display:block; width:auto; height:auto; max-width:100%; }
+.site-nav { display:flex; align-items:center; flex-wrap:wrap; gap:18px; padding:7px 0 12px; }
+.site-nav a { color:#0000ee; text-decoration:underline; }
+.site-nav a:visited, .site-nav a:hover { color:#a00000; }
+@media (max-width:600px) { .site-header { padding-left:12px; padding-right:12px; } .site-nav { gap:12px; } }
 </style>
 <script>
-// 見た目: 既定はアプリ風。ヘッダの「元の見た目」で切り替え（このブラウザーにだけ覚える）
-if (localStorage.getItem("hp.look") !== "classic") document.documentElement.classList.add("app");
+// アプリ風の見た目（2026-12-08 に決定）
+document.documentElement.classList.add("app");
 </script>
 <style>
 /* アプリ風の見た目（html.app のときだけ効く。外せば上の元の見た目に戻る） */
@@ -100,13 +108,13 @@ html.app button.link { background:none; padding:2px 0; min-height:0; text-decora
 html.app button.link:hover { background:none; color:var(--acc); text-decoration:underline; }
 html.app button.danger, html.app button[data-trash] { color:var(--warn); background:color-mix(in srgb, var(--warn) 12%, transparent); }
 html.app input, html.app select { border:1px solid var(--line); background:var(--card); border-radius:9px; padding:6px 10px; min-height:34px; }
-html.app header { gap:14px; padding:10px 18px; background:color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); }
-html.app header .brand { font-weight:700; font-size:19px; }
-html.app header .brand img { display:none; }
-html.app header nav { background:var(--soft); border-radius:10px; padding:3px; gap:2px; }
-html.app header nav button { color:var(--fg); text-decoration:none; min-height:30px; padding:5px 16px; border-radius:8px; font-size:15px; background:none; }
-html.app header nav button:hover { color:var(--fg); background:none; }
-html.app header nav button.on { background:var(--card); font-weight:500; box-shadow:0 1px 3px rgba(0,0,0,.15); }
+html.app header:not(.site-header) { gap:14px; padding:10px 18px; background:color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); }
+html.app header:not(.site-header) .brand { font-weight:700; font-size:19px; }
+html.app header:not(.site-header) .brand img { display:none; }
+html.app header:not(.site-header) nav { background:var(--soft); border-radius:10px; padding:3px; gap:2px; }
+html.app header:not(.site-header) nav button { color:var(--fg); text-decoration:none; min-height:30px; padding:5px 16px; border-radius:8px; font-size:15px; background:none; }
+html.app header:not(.site-header) nav button:hover { color:var(--fg); background:none; }
+html.app header:not(.site-header) nav button.on { background:var(--card); font-weight:500; box-shadow:0 1px 3px rgba(0,0,0,.15); }
 html.app #stagedN { color:var(--acc); font-weight:600; }
 html.app main { padding:18px 24px 40px; }
 html.app h2 { font-size:22px; font-weight:700; margin:26px 0 10px; }
@@ -131,8 +139,9 @@ html.app #msg { border-radius:12px; padding:10px 18px; box-shadow:0 6px 20px rgb
 </style>
 </head>
 <body>
+<header class="site-header"><a class="site-brand" href="/"><img src="/images/header.png" alt="" onerror="this.remove()"></a><nav class="site-nav" aria-label="メインナビゲーション"><a href="/">ホーム</a><a href="/materials.html">資料</a><a href="/updates.html">更新履歴</a><a href="/about.html">このサイトについて</a><a href="/links.html">リンク</a></nav></header>
 <header>
-  <a class="brand" href="/"><img src="/images/header.png" alt="" onerror="this.remove()">資料の管理</a>
+  <span class="brand">資料の管理</span>
   <nav id="tabs">
     <button data-tab="site" class="on">公開</button>
     <button data-tab="drafts">下書き</button>
@@ -141,7 +150,6 @@ html.app #msg { border-radius:12px; padding:10px 18px; box-shadow:0 6px 20px rgb
   <div id="staged"><span id="stagedN"></span><button id="discard">破棄</button><button class="primary" id="save">保存</button></div>
   <button id="reload" title="再読み込み">↻</button>
   <button id="settings" class="link">設定</button>
-  <button id="look" class="link"></button>
 </header>
 <div id="wrap">
   <main id="app" hidden></main>
@@ -598,9 +606,6 @@ $("#tabs").onclick = ev => { const b = ev.target.closest("button"); if (b) { tab
 $("#save").onclick = save;
 $("#discard").onclick = () => { if (confirm("保存していない変更を破棄しますか")) { staged.clear(); render(); } };
 $("#reload").onclick = async () => { if (staged.size && !confirm("保存していない変更を破棄して読み直しますか")) return; staged.clear(); try { await loadAll(); render(); } catch (e) { fail(e.message); } };
-const lookLabel = () => { $("#look").textContent = document.documentElement.classList.contains("app") ? "元の見た目" : "アプリ風の見た目"; };
-$("#look").onclick = () => { const app = document.documentElement.classList.toggle("app"); app ? localStorage.removeItem("hp.look") : localStorage.setItem("hp.look", "classic"); lookLabel(); };
-lookLabel();
 $("#settings").onclick = () => { if (staged.size && !confirm("保存していない変更を破棄しますか")) return; staged.clear(); showLogin(""); };
 window.addEventListener("beforeunload", e => { if (staged.size || busy) e.preventDefault(); });
 
