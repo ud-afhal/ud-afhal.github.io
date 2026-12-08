@@ -16,15 +16,11 @@ permissions:
   contents: read
 
 jobs:
-  deploy:
+  # 作るジョブと公開するジョブを分ける（GitHub の Pages の雛形と同じ形）。
+  # 同じジョブの中で upload の直後に deploy-pages を呼ぶと、成果物がまだ見えずに
+  # 「No artifacts named "github-pages" were found」で失敗することがあったため。
+  build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,5 +38,16 @@ jobs:
         with:
           path: _site
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4

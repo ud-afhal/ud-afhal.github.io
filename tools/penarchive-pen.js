@@ -17,7 +17,9 @@
 "use strict";
 
 // ---------- 通信の定数（Global.swift・CMD.swift） ----------
-const SERVICE_16 = 0x19f1, NOTIFY_16 = 0x2ba1, WRITE_16 = 0x2ba0;
+// 16 bit の UUID も 128 bit の文字列で書く（iOS の Bluefy などは数値の UUID を受け付けないことがある）
+const full16 = h => `0000${h}-0000-1000-8000-00805f9b34fb`;
+const SERVICE_16 = full16("19f1"), NOTIFY_16 = full16("2ba1"), WRITE_16 = full16("2ba0");
 const SERVICE_128 = "4f99f138-9d53-5bfa-9e50-b147491afe68";
 const NOTIFY_128 = "64cd86b1-2256-5aeb-9f04-2caf6c60ae57";
 const WRITE_128 = "8bc8cc7d-88ca-56b0-af9a-9bf514d0d61a";
@@ -84,7 +86,7 @@ function parseSetting(d) {
   if (d.length < 64) return null;
   const b = d[20] & 0x7f;
   return { lock: d[0] === 1, maxRetry: d[1], retry: d[2], maxPressure: u16(d, 13), memoryUsed: d[15],
-    charging: (d[20] >> 7) === 1, battery: b > 100 ? Math.max(0, b - 128) : b, offlineSave: d[21] === 1, localName: str(d, 25, 41) };
+    charging: (d[20] >> 7) === 1, battery: b > 100 ? Math.max(0, b - 128) : b, offlineSave: d[21] === 1, offlineRaw: d[21], localName: str(d, 25, 41) };
 }
 function parseNoteList(d) {
   const notes = [];
@@ -245,6 +247,14 @@ function encodeRaw(batch) {
 
 // ---------- 通信（ブラウザだけ） ----------
 const WATCHDOG_MS = 30000;
+const IOS = typeof navigator !== "undefined" && (/iPad|iPhone|iPod/.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+/** どんな値が投げられても読める文字列にする（ブラウザによっては数値や文字列を投げる） */
+function describeError(e) {
+  if (e == null) return "不明なエラー";
+  if (typeof e !== "object") return `コード ${String(e)}`;
+  const parts = [e.name && e.name !== "Error" ? e.name : "", e.message || "", e.code != null && !e.message ? `コード ${e.code}` : ""].filter(Boolean);
+  return parts.join(" ") || String(e);
+}
 const inflate = async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
 
 class PenLink {
@@ -257,27 +267,45 @@ class PenLink {
     this.waiters = []; this.onEvent = null; this.closed = false;
   }
   static supported() { return typeof navigator !== "undefined" && !!navigator.bluetooth && typeof navigator.bluetooth.requestDevice === "function"; }
-  async connect() {
-    this.device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices: [SERVICE_128, SERVICE_16] });
-    this.device.addEventListener("gattserverdisconnected", () => { this.closed = true; this.emit({ type: "disconnected" }); this.fail(new Error("ペンとの接続が切れました")); });
-    this.log(`ペン ${this.device.name || ""} につなぎます`);
-    const server = await this.device.gatt.connect();
-    let svc = null, n = null, w = null;
-    try { svc = await server.getPrimaryService(SERVICE_128); n = await svc.getCharacteristic(NOTIFY_128); w = await svc.getCharacteristic(WRITE_128); }
-    catch { svc = await server.getPrimaryService(SERVICE_16); n = await svc.getCharacteristic(NOTIFY_16); w = await svc.getCharacteristic(WRITE_16); }
+  /** 失敗した段階をエラーの文に付ける（ブラウザによってはエラーが数値だけなので） */
+  async step(name, fn) {
+    try { return await fn(); }
+    catch (e) { const err = new Error(`${name}で失敗: ${describeError(e)}`); err.name = e?.name || "Error"; throw err; }
+  }
+  /** device を渡すと、選択画面を出さずにその機器へつなぎ直す */
+  async connect(device = null) {
+    // M1+（NWP-F55）は名前「Neosmartpen_M1+」だけを広告し、サービスの UUID では見つからない（iPad の Bluefy で確認）。
+    // requestDevice は、押した操作の中ですぐ呼ぶこと（runImport の先頭）
+    // iOS の Bluefy では、名前でもサービスでも絞り込むとペンが一覧に出ない（実機で確認）。iOS ではすべての機器を出す
+    const optionalServices = [SERVICE_128, SERVICE_16];
+    this.device = device || await this.step("ペンの選択", () => navigator.bluetooth.requestDevice(IOS
+      ? { acceptAllDevices: true, optionalServices }
+      : { filters: [{ namePrefix: "Neosmartpen" }, { services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices }));
+    // 同じ機器を次の取り込みでも使うので、切断の知らせは disconnect() で外す
+    this.onGone = () => { this.closed = true; this.emit({ type: "disconnected" }); this.fail(new Error("ペンとの接続が切れました")); };
+    this.device.addEventListener?.("gattserverdisconnected", this.onGone);
+    this.log(`ペン「${this.device.name || "名前なし"}」につなぎます${device ? "（前に選んだペン）" : ""}`);
+    const server = await this.step("接続", () => device ? this.reconnect() : this.device.gatt.connect());
+    // SDK と同じく 128 bit のサービスを先に探し、なければ 16 bit（M1+ は 16 bit）
+    const [n, w] = await this.step("サービスの取得", async () => {
+      let svc = null;
+      try { svc = await server.getPrimaryService(SERVICE_128); return [await svc.getCharacteristic(NOTIFY_128), await svc.getCharacteristic(WRITE_128)]; }
+      catch { svc = await server.getPrimaryService(SERVICE_16); return [await svc.getCharacteristic(NOTIFY_16), await svc.getCharacteristic(WRITE_16)]; }
+    });
     this.notify = n; this.write = w;
     n.addEventListener("characteristicvaluechanged", e => {
       const v = e.target.value, bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-      for (const p of this.deframer.push(bytes)) this.rq = this.rq.then(() => this.handle(p)).catch(err => this.fail(err));
+      for (const p of this.deframer.push(bytes)) this.rq = this.rq.then(() => this.handle(p)).catch(err => this.fail(new Error("受信の処理で失敗: " + describeError(err))));
     });
-    await n.startNotifications();
+    await this.step("通知の開始", () => n.startNotifications());
     this.send(req.version());
-    const v = await this.wait(p => p[0] === CMD.RES_VERSION_INFO, 15000);
+    const v = await this.step("ペンの情報の読み取り", () => this.wait(p => p[0] === CMD.RES_VERSION_INFO, 15000));
     if (v[1] !== 0) throw new Error("ペンが接続を受け付けませんでした");
     this.version = parseVersion(v.slice(4, 4 + u16(v, 2)));
     this.log(`ペン: ${this.version?.deviceName || "?"}（ファームウェア ${this.version?.firmware || "?"}、プロトコル ${this.version?.protocol || "?"}）`);
     this.send(req.setting());
     const s = await this.readSetting();
+    if (s) this.log(`ペンの設定: オフライン保存 ${s.offlineSave ? "オン" : "オフ"}（値 ${s.offlineRaw}）・メモリ ${s.memoryUsed}% 使用・電池 ${s.battery}%・PIN ${s.lock ? "あり" : "なし"}`);
     return s;
   }
   async readSetting() {
@@ -339,7 +367,43 @@ class PenLink {
     } catch (e) { error = e; }
     return { strokes: got, notes, error };
   }
-  disconnect() { try { if (this.device?.gatt?.connected) this.device.gatt.disconnect(); } catch {} this.closed = true; }
+  // リアルタイム送信（UsingNote、0x11）は頼まない。頼むとペンは接続中の筆跡を本体に残さずに送ってくるが、
+  // 頼まなければ接続中に書いた筆跡も本体に残る（2026-12-09 に実機で確認）。このページは本体から取り込むだけにする
+  /** 前に選んだペンにつなぎ直す。ブラウザを開き直したあとは、電波（広告）を一度受けないとつながらないことがあるので、
+   *  まずそのままつなぎ、だめなら watchAdvertisements で広告を待ってからもう一度つなぐ。どちらも時間を区切る */
+  async reconnect() {
+    const timeout = (ms, msg) => new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms));
+    try { return await Promise.race([this.device.gatt.connect(), timeout(8000, "応答がありません")]); }
+    catch (first) {
+      this.log(`そのままではつながりませんでした（${describeError(first)}）`);
+      if (typeof this.device.watchAdvertisements !== "function") { this.log("このブラウザには、ペンの電波を待つ機能（watchAdvertisements）がありません"); throw first; }
+      try { this.device.gatt.disconnect(); } catch {}
+      this.log("ペンの電波を待ちます（ペン先を押して起こしてください）");
+      const ac = typeof AbortController === "function" ? new AbortController() : null;
+      try {
+        await Promise.race([new Promise((res, rej) => {
+          this.device.addEventListener("advertisementreceived", () => res(), { once: true });
+          this.device.watchAdvertisements(ac ? { signal: ac.signal } : undefined).catch(rej);
+        }), timeout(10000, "ペンの電波が見つかりません")]);
+      } finally { try { ac?.abort(); } catch {} }
+      this.log("ペンの電波を受けました。つなぎます");
+      return await Promise.race([this.device.gatt.connect(), timeout(10000, "応答がありません")]);
+    }
+  }
+  disconnect() {
+    // つなぎかけ（時間切れ）も止めるため、connected でなくても呼ぶ
+    try { this.device?.gatt?.disconnect(); } catch {}
+    try { if (this.onGone) this.device?.removeEventListener?.("gattserverdisconnected", this.onGone); } catch {}
+    this.closed = true;
+  }
+  /** このサイトに前に許可したペン（getDevices。Chrome は設定で有効にしたときだけ、Bluefy は 3.0 から）。なければ null */
+  static async remembered(preferId) {
+    try {
+      if (typeof navigator.bluetooth?.getDevices !== "function") return null;
+      const all = await navigator.bluetooth.getDevices();
+      return all.find(d => preferId && d.id === preferId) || all.find(d => /^Neosmartpen/i.test(d.name || "")) || null;
+    } catch { return null; }
+  }
 
   // --- 内部 ---
   send(bytes) {
@@ -350,7 +414,7 @@ class PenLink {
         const part = data.slice(i, i + 20);
         if (this.write.writeValueWithResponse) await this.write.writeValueWithResponse(part); else await this.write.writeValue(part);
       }
-    }).catch(e => this.fail(e));
+    }).catch(e => this.fail(new Error("ペンへの送信で失敗: " + describeError(e))));
     return this.wq;
   }
   emit(e) { try { this.onEvent?.(e); } catch {} }
@@ -360,7 +424,7 @@ class PenLink {
     if (p[0] === CMD.EVENT_BATT_ALARM) { this.emit({ type: "battery", level: p[3] }); return; }
     const i = this.waiters.findIndex(w => w.match(p));
     if (i >= 0) { const w = this.waiters.splice(i, 1)[0]; clearTimeout(w.timer); w.resolve(p); }
-    // 待っていないパケット（リアルタイムの筆跡など）は捨てる
+    // 待っていないパケットは捨てる
   }
   wait(match, ms) {
     return new Promise((resolve, reject) => {
@@ -378,7 +442,19 @@ const PENDING_KEY = "pa.pen.pending";   // 保存が済んでいない受信分�
 const PIN_KEY = "pa.pen.pin";            // 覚えた PIN（端末の ID → PIN）
 const MIN_REMAINING = 3;                  // 誤りの残りがこれより少ないときは PIN を送らない
 let host = null;
-const ui = { phase: "idle", log: [], progress: null, result: null, error: "", link: null, pinAsk: null, available: null };
+const ui = { phase: "idle", log: [], progress: null, result: null, error: "", link: null, pinAsk: null, available: null, known: null };
+const LAST_PEN_KEY = "pa.pen.last";
+// 前のペンへの接続が失敗したら、次からは選択画面を先に出す（ブラウザを開き直すとつながらないことがある）。
+// このタブで選び直したあとは、前のペンでつながる
+const KNOWN_FAILED_KEY = "pa.pen.knownFailed";
+let pickedHere = false;
+const knownFirst = () => { if (pickedHere) return true; try { return !localStorage.getItem(KNOWN_FAILED_KEY); } catch { return true; } };
+const setKnownFailed = v => { try { if (v) localStorage.setItem(KNOWN_FAILED_KEY, "1"); else localStorage.removeItem(KNOWN_FAILED_KEY); } catch {} };
+/** 前に選んだペンを探しておく（押したときにすぐつなぎ始められるように、先に済ませる） */
+async function findKnown() {
+  let last = null; try { last = localStorage.getItem(LAST_PEN_KEY); } catch {}
+  ui.known = await PenLink.remembered(last); refresh();
+}
 
 const escH = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 function log(t) { ui.log.push(`${new Date().toLocaleTimeString()} ${t}`); if (ui.log.length > 200) ui.log.shift(); refresh(); }
@@ -396,12 +472,21 @@ function setPin(id, pin) { try { const m = pins(); if (pin) m[id] = pin; else de
 function view() {
   const pend = loadPending();
   let h = `<h2>ペンから取り込む</h2>`;
-  h += `<p class="mute">書いたあと、このページを開いたまま「取り込む」を押すと、ペン本体に保存された筆跡を受け取り、生データ（raw）に加えて保存します。`
-    + `ペン本体のデータは消しません。すでに取り込んだ筆跡は加えないので、何度取り込んでもかまいません。iPad のアプリがペンにつながっているときは、先にアプリ側で切ってください。</p>`;
+  if (!supported) {
+    return h + `<div class="status"><b>このブラウザでは使えません</b><div class="mute" style="font-size:14px;margin-top:4px">`
+      + `ペンとの通信（Web Bluetooth）に対応したブラウザが要ります。使えるのは、Mac・Windows・Android の Chrome または Edge、iPhone・iPad では Bluefy などの Web Bluetooth 対応ブラウザです。`
+      + `iPad・iPhone の Safari や Chrome、Mac の Safari、Firefox では使えません。iPad では、これまでどおりアプリで取り込んでください。</div></div>`;
+  }
+  h += `<p class="mute">ペン先を押してペンを起こし、「ペンを選んで取り込む」を押して、一覧から「Neosmartpen」を選びます（登録は要りません。${IOS ? "iPad・iPhone では近くの機器がすべて出るので、スクロールして探してください。" : ""}）。`
+    + `一度選んだペンは、ブラウザが覚えていれば次から「取り込む」だけでつながります。`
+    + `ペン本体に残っている筆跡を受け取って保存し、接続を切ります。ペン本体のデータは消さず、取り込み済みの筆跡は加えません。このページにつないでいる間に書いた筆跡もペン本体に残るので、次の取り込みで入ります。`
+    + `iPad のアプリがペンにつながっていると一覧に出ません。終わるまでこのページを開いたままにしてください。</p>`;
   if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
   h += `<div class="bar" style="margin:10px 0">`;
   const busy = !["idle", "done", "error"].includes(ui.phase);
-  h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>取り込む</button>`;
+  if (ui.known && knownFirst()) h += `<button class="primary" data-pen-act="importKnown" ${busy ? "disabled" : ""}>取り込む（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選び直す</button>`;
+  else if (ui.known) h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button> <button data-pen-act="importKnown" ${busy ? "disabled" : ""}>前のペン（${escH(ui.known.name || "名前なし")}）で試す</button>`;
+  else h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button>`;
   if (busy && ui.link) h += ` <button data-pen-act="stop">中止</button>`;
   if (pend && !busy) h += ` <button data-pen-act="retry">控えの ${pend.strokes.length} 画を保存し直す</button> <button class="danger" data-pen-act="drop">控えを捨てる</button>`;
   h += `</div>`;
@@ -419,7 +504,7 @@ function view() {
   if (ui.error) h += `<p class="warn">${escH(ui.error)}</p>`;
   if (ui.result) {
     const r = ui.result;
-    h += `<div class="status"><b>${r.batch ? `${r.added} 画を加えました（raw/${escH(r.name)}.json）` : "新しい筆跡はありませんでした"}</b>`
+    h += `<div class="status"><b>${r.batch ? `${r.added} 画を加えました（raw/${escH(r.name)}.json）` : r.received ? "新しい筆跡はありませんでした（すべて取り込み済み）" : "ペンとの通信はできました。取り込む筆跡はありませんでした"}</b>`
       + `<div class="mute" style="font-size:13px">受け取った ${r.received} 画・取り込み済み ${r.duplicates} 画`
       + (r.misread ? `・読み誤り ${r.misread} 画` : "") + (r.testSheet ? `・試験用紙 ${r.testSheet} 画` : "")
       + (r.clockCorrected ? `・ペン時計を補正 ${r.clockCorrected} 画` : "") + `</div>`
@@ -429,29 +514,40 @@ function view() {
   return h;
 }
 
-async function runImport() {
-  ui.error = ""; ui.result = null; ui.progress = null; ui.phase = "connecting"; refresh();
+let running = false;
+/** PIN が要るペンなら、覚えた PIN（誤り 0 回のときだけ）か入力した PIN を送る */
+async function authorize(link, s) {
+  if (!s?.lock) return;
+  const id = link.device?.id || "pen", saved = pins()[id];
+  let triedSaved = false;
+  while (s.lock) {
+    const remaining = s.maxRetry - s.retry;
+    if (saved && !triedSaved && s.retry === 0) {
+      triedSaved = true; log("覚えた PIN を送ります");
+      if (await link.password(saved)) break;
+      setPin(id, null); s = link.setting; continue;
+    }
+    if (remaining < MIN_REMAINING) throw new Error(`PIN の誤りの残りが ${remaining} 回なので、このページからは送りません。iPad のアプリで接続してください。`);
+    const pin = await askPin(remaining);
+    if (await link.password(pin.pin)) { if (pin.keep) setPin(id, pin.pin); break; }
+    log("PIN が違います"); s = link.setting;
+  }
+  log("PIN が通りました");
+}
+async function runImport(known = null) {
+  if (running) return;   // 連打で選択画面を何度も開かない
+  running = true;
   const link = new PenLink(log); ui.link = link;
   link.onEvent = e => { if (e.type === "disconnected") log("ペンとの接続が切れました"); };
+  // ブラウザの選択画面は、押した操作の中ですぐ呼ばないと開かない・すぐ閉じることがある（iOS の Bluefy など）。
+  // 画面の書き換えより先に、ペンの選択を始める
+  const connecting = link.connect(known);
+  ui.error = ""; ui.result = null; ui.progress = null; ui.phase = "connecting"; refresh();
   try {
-    let s = await link.connect();
-    if (s?.lock) {
-      const id = link.device?.id || "pen", saved = pins()[id];
-      let triedSaved = false;
-      while (s.lock) {
-        const remaining = s.maxRetry - s.retry;
-        if (saved && !triedSaved && s.retry === 0) {
-          triedSaved = true; log("覚えた PIN を送ります");
-          if (await link.password(saved)) break;
-          setPin(id, null); s = link.setting; continue;
-        }
-        if (remaining < MIN_REMAINING) throw new Error(`PIN の誤りの残りが ${remaining} 回なので、このページからは送りません。iPad のアプリで接続してください。`);
-        const pin = await askPin(remaining);
-        if (await link.password(pin.pin)) { if (pin.keep) setPin(id, pin.pin); break; }
-        log("PIN が違います"); s = link.setting;
-      }
-      log("PIN が通りました");
-    }
+    let s = await connecting;
+    try { localStorage.setItem(LAST_PEN_KEY, link.device.id); } catch {}
+    if (known) setKnownFailed(false); else pickedHere = true;
+    await authorize(link, s);
     ui.phase = "fetching"; refresh();
     const got = await link.fetchOffline(p => { ui.progress = p; refresh(); });
     link.disconnect();
@@ -461,21 +557,23 @@ async function runImport() {
       if (!storePending(got.strokes)) log("このブラウザに控えを置けませんでした（容量）。このまま保存します");
       ui.phase = "saving"; refresh();
       await savePending();
-    } else ui.result = { received: 0, duplicates: 0, added: 0 };
+    } else ui.result = { received: 0, duplicates: 0, added: 0, message: got.error ? "" : "ペン本体に残っている筆跡はありませんでした（まだ書いていないか、iPad のアプリで取り込んでペンから消した後です）。ペンとの接続は切りました。" };
     if (got.error) ui.error = `受信が途中で止まりました（受け取った分は保存しました）: ${got.error.message}。もう一度取り込めば続きを受け取れます。`;
     ui.phase = "done";
   } catch (e) {
     link.disconnect();
     ui.phase = "error";
-    ui.error = e?.name === "NotFoundError" ? "ペンが選ばれませんでした。" : (e?.message || String(e));
+    if (known && !pickedHere) setKnownFailed(true);
+    ui.error = known ? `前に選んだペンにつながりませんでした（${describeError(e)}）。「${knownFirst() ? "ペンを選び直す" : "ペンを選んで取り込む"}」でペンを選んでください。`
+      : e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧に出ないときは、ペン先を押してペンを起こし、iPad のアプリなどほかの機器につながっていないかを確かめてください。" : describeError(e);
     log("中断: " + ui.error);
-  } finally { ui.link = null; ui.pinAsk = null; refresh(); }
+  } finally { running = false; ui.link = null; ui.pinAsk = null; refresh(); findKnown(); }
 }
 let pinResolve = null, pinReject = null;
 function askPin(remaining) {
-  ui.phase = "pin"; ui.pinAsk = { remaining }; refresh();
+  const prev = ui.phase; ui.phase = "pin"; ui.pinAsk = { remaining }; refresh();
   setTimeout(() => document.getElementById("penPin")?.focus(), 0);
-  return new Promise((res, rej) => { pinResolve = res; pinReject = rej; }).finally(() => { ui.phase = "connecting"; ui.pinAsk = null; refresh(); });
+  return new Promise((res, rej) => { pinResolve = res; pinReject = rej; }).finally(() => { ui.phase = prev; ui.pinAsk = null; refresh(); });
 }
 
 /** 控えの受信分を、最新の main に 1 つのコミットで保存する（raw と、それに合わせた manifest・レポート） */
@@ -528,6 +626,7 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
   const b = e.target.closest?.("[data-pen-act]"); if (!b || !host) return;
   const a = b.dataset.penAct;
   if (a === "import") runImport();
+  else if (a === "importKnown") runImport(ui.known);
   else if (a === "stop") { if (pinReject) { pinReject(new Error("やめました")); pinReject = pinResolve = null; } ui.link?.disconnect(); ui.link?.fail(new Error("中止しました")); }
   else if (a === "pin") {
     const pin = document.getElementById("penPin")?.value.trim() || "";
@@ -550,6 +649,7 @@ function install(h) {
   host = h;
   if (!supported) return false;
   navigator.bluetooth.getAvailability?.().then(v => { ui.available = !!v; refresh(); }).catch(() => {});
+  findKnown();
   return true;
 }
 function render(v) { v.innerHTML = view(); }
