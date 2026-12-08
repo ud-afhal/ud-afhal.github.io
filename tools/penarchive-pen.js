@@ -401,13 +401,13 @@ function view() {
       + `ペンとの通信（Web Bluetooth）に対応したブラウザが要ります。使えるのは、Mac・Windows・Android の Chrome または Edge、iPhone・iPad では Bluefy などの Web Bluetooth 対応ブラウザです。`
       + `iPad・iPhone の Safari や Chrome、Mac の Safari、Firefox では使えません。iPad では、これまでどおりアプリで取り込んでください。</div></div>`;
   }
-  h += `<p class="mute">ペンの登録は要りません。ペンの電源を入れて「取り込む」を押すと、ブラウザが近くのペンの一覧を出すので、そこから選んで「ペア設定」（接続）を押します。`
+  h += `<p class="mute">ペンの登録は要りません。ペンの電源を入れて「ペンを選んで取り込む」を押すと、ブラウザが近くのペンの一覧を出すので、そこから選んで「ペア設定」（接続）を押します。`
     + `PIN を設定しているペンなら、続けて PIN を聞きます。そのあと、ペン本体に保存された筆跡を受け取り、生データ（raw）に加えて保存し、接続を切ります。</p>`
     + `<p class="mute">ペン本体のデータは消しません。すでに取り込んだ筆跡は加えないので、何度取り込んでもかまいません。iPad のアプリがペンにつながっていると一覧に出ないので、先にアプリ側で切ってください。このページは開いたままにしてください。</p>`;
   if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
   h += `<div class="bar" style="margin:10px 0">`;
   const busy = !["idle", "done", "error"].includes(ui.phase);
-  h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>取り込む</button>`;
+  h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button>`;
   if (busy && ui.link) h += ` <button data-pen-act="stop">中止</button>`;
   if (pend && !busy) h += ` <button data-pen-act="retry">控えの ${pend.strokes.length} 画を保存し直す</button> <button class="danger" data-pen-act="drop">控えを捨てる</button>`;
   h += `</div>`;
