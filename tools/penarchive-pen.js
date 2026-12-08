@@ -19,7 +19,7 @@
 // ---------- 通信の定数（Global.swift・CMD.swift） ----------
 // 16 bit の UUID も 128 bit の文字列で書く（iOS の Bluefy などは数値の UUID を受け付けないことがある）
 const full16 = h => `0000${h}-0000-1000-8000-00805f9b34fb`;
-const SERVICE_16 = full16("19f1"), NOTIFY_16 = full16("2ba1"), WRITE_16 = full16("2ba0");
+const SERVICE_PAIR = full16("19f0"), SERVICE_16 = full16("19f1"), NOTIFY_16 = full16("2ba1"), WRITE_16 = full16("2ba0");
 const SERVICE_128 = "4f99f138-9d53-5bfa-9e50-b147491afe68";
 const NOTIFY_128 = "64cd86b1-2256-5aeb-9f04-2caf6c60ae57";
 const WRITE_128 = "8bc8cc7d-88ca-56b0-af9a-9bf514d0d61a";
@@ -272,9 +272,12 @@ class PenLink {
     catch (e) { const err = new Error(`${name}で失敗: ${describeError(e)}`); err.cause = e; err.name = e?.name || "Error"; throw err; }
   }
   async connect(all = false) {
-    const bt = navigator.bluetooth, services = [SERVICE_128, SERVICE_16];
+    const bt = navigator.bluetooth, services = [SERVICE_128, SERVICE_16, SERVICE_PAIR];
     if (all) this.device = await this.step("ペンの選択（すべての機器）", () => bt.requestDevice({ acceptAllDevices: true, optionalServices: services }));
-    else try { this.device = await bt.requestDevice({ filters: [{ services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices: services }); }
+    else try { this.device = await bt.requestDevice({
+      // M1+（NWP-F55）は名前「Neosmartpen_M1+」で、サービスの UUID を広告に載せないことがある（iPad の Bluefy で確認）。名前でも拾う
+      filters: [{ namePrefix: "Neosmartpen" }, { namePrefix: "NWP" }, { services: [SERVICE_128] }, { services: [SERVICE_16] }, { services: [SERVICE_PAIR] }],
+      optionalServices: services }); }
     catch (e) {
       if (e?.name === "NotFoundError" || e?.name === "SecurityError") throw e;
       // サービスでの絞り込みを受け付けないブラウザ向け: すべての機器から選んでもらう
@@ -455,7 +458,7 @@ function view() {
   if (ui.error) h += `<p class="warn">${escH(ui.error)}</p>`;
   if (ui.result) {
     const r = ui.result;
-    h += `<div class="status"><b>${r.batch ? `${r.added} 画を加えました（raw/${escH(r.name)}.json）` : "新しい筆跡はありませんでした"}</b>`
+    h += `<div class="status"><b>${r.batch ? `${r.added} 画を加えました（raw/${escH(r.name)}.json）` : r.received ? "新しい筆跡はありませんでした（すべて取り込み済み）" : "ペンとの通信はできました。取り込む筆跡はありませんでした"}</b>`
       + `<div class="mute" style="font-size:13px">受け取った ${r.received} 画・取り込み済み ${r.duplicates} 画`
       + (r.misread ? `・読み誤り ${r.misread} 画` : "") + (r.testSheet ? `・試験用紙 ${r.testSheet} 画` : "")
       + (r.clockCorrected ? `・ペン時計を補正 ${r.clockCorrected} 画` : "") + `</div>`
@@ -503,7 +506,7 @@ async function runImport(all = false) {
       if (!storePending(got.strokes)) log("このブラウザに控えを置けませんでした（容量）。このまま保存します");
       ui.phase = "saving"; refresh();
       await savePending();
-    } else ui.result = { received: 0, duplicates: 0, added: 0 };
+    } else ui.result = { received: 0, duplicates: 0, added: 0, message: got.error ? "" : "ペン本体に残っている筆跡はありませんでした（まだ書いていないか、iPad のアプリで取り込んでペンから消した後です）。ペンとの接続は切りました。" };
     if (got.error) ui.error = `受信が途中で止まりました（受け取った分は保存しました）: ${got.error.message}。もう一度取り込めば続きを受け取れます。`;
     ui.phase = "done";
   } catch (e) {
