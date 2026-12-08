@@ -15,7 +15,7 @@
     公開用  hp.site.*   … このサイトのリポジトリ
     下書き用 hp.drafts.* … 下書きのリポジトリ（tools/editor.html と共用）
   公開側は追加だけ（差し替え・削除はしない。外すときは「下書きへ」）。追加はためておき、「保存」で1コミットにする。
-  下書き側の追加・差し替え・ゴミ箱へ・戻すは、その場で1コミットずつ。
+  下書き側の追加・名前変更・ゴミ箱へ・戻すは、その場で1コミットずつ。
   移動は2つのリポジトリにまたがるので、移す先に書いてから（1コミット）、元を消す（1コミット）。
 -->
 <style>
@@ -145,6 +145,7 @@ html.app #msg { border-radius:12px; padding:10px 18px; box-shadow:0 6px 20px rgb
   <nav id="tabs">
     <button data-tab="site" class="on">公開</button>
     <button data-tab="drafts">下書き</button>
+    <button data-tab="trash">ゴミ箱</button>
   </nav>
   <div class="grow"></div>
   <div id="staged"><span id="stagedN"></span><button id="discard">破棄</button><button class="primary" id="save">保存</button></div>
@@ -319,7 +320,7 @@ function renderStaged() {
 function render() {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   renderStaged();
-  $("#app").innerHTML = tab === "drafts" ? viewDrafts() : viewSite();
+  $("#app").innerHTML = tab === "drafts" ? viewDrafts() : tab === "trash" ? viewTrash() : viewSite();
 }
 function metaCells(sha) {
   const m = S.meta.get(sha);
@@ -367,21 +368,24 @@ function viewDrafts() {
   // 本文（.txt・.tex）と図だけ。README.md などは出さない
   const rows = [...S.drafts.files.keys()].filter(p => p.startsWith(DRAFT_DIR) && (isText(p) || mimeOf(p))).sort((a, b) => (isText(b) - isText(a)) || a.localeCompare(b, "ja"));
   let h = `<h2>下書き<button data-draft-add>追加</button></h2>`;
-  if (!rows.length) return h + `<p class="mute">ありません</p>` + viewTrash();
+  if (!rows.length) return h + `<p class="mute">ありません</p>`;
   h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
   for (const p of rows) {
     h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(p.slice(DRAFT_DIR.length))}</code></button></td>${isText(p) ? metaCells(S.drafts.files.get(p)) : "<td></td><td></td>"}<td class="act">`;
     if (isText(p)) h += `<select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button>`;
-    h += `<button data-draft-replace="${esc(p)}">差し替え</button><button data-draft-rename="${esc(p)}">名前変更</button>`;
+    h += `<button data-draft-rename="${esc(p)}">名前変更</button>`;
     if (isText(p)) h += `<button data-trash="${esc(p)}">ゴミ箱へ</button>`;
     h += `</td></tr>`;
   }
-  return h + `</table>` + viewTrash();
+  return h + `</table>`;
 }
 function viewTrash() {
+  if (!ready("drafts")) return `<p class="mute">下書きのリポジトリが設定されていません。</p>`;
+  if (!S.drafts) return `<p class="warn">${esc(S.draftsError || "読み込めません")}</p>`;
   const rows = [...S.drafts.files.keys()].filter(p => p.startsWith(TRASH_DIR) && isText(p)).sort().reverse();
-  if (!rows.length) return "";
-  let h = `<h2>ゴミ箱</h2><table><tr><th>ファイル</th><th>表題</th><th>捨てた日時</th><th></th></tr>`;
+  let h = `<h2>ゴミ箱</h2>`;
+  if (!rows.length) return h + `<p class="mute">ありません</p>`;
+  h += `<table><tr><th>ファイル</th><th>表題</th><th>捨てた日時</th><th></th></tr>`;
   for (const p of rows) {
     const { when, name } = trashName(p);
     h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(name)}</code></button></td>${metaCells(S.drafts.files.get(p)).replace(/<td>[^<]*<\/td>$/, "")}<td>${esc(when)}</td>`;
@@ -468,7 +472,7 @@ async function addFile(dir) {
   if (S.site.files.has(path)) return toast(`「${name}」はすでにあります（公開側では差し替えません）`, 5000, true);
   staged.set(path, { bytes }); render();
 }
-// ---------- 下書き側の追加・差し替え（その場で1コミット） ----------
+// ---------- 下書き側の追加（その場で1コミット） ----------
 async function draftAdd() {
   if (busy) return;
   const file = await pickFile(); if (!file) return;
@@ -476,15 +480,10 @@ async function draftAdd() {
   if (name.startsWith(".")) return toast("このファイル名は使えません", 4000, true);
   const bytes = await readUpload(file); if (!bytes) return;
   const path = DRAFT_DIR + name;
-  if (S.drafts.files.has(path)) return toast(`「${name}」はすでにあります。差し替えを使ってください`, 5000, true);
-  await draftWrite(path, bytes, `下書きを追加: ${name}`, "追加しました");
-}
-async function draftReplace(path) {
-  if (busy) return;
-  const file = await pickFile(); if (!file) return;
-  const bytes = await readUpload(file); if (!bytes) return;
-  if (!confirm(`「${base(path)}」の中身を「${file.name}」で置き換えますか`)) return;
-  await draftWrite(path, bytes, `下書きを差し替え: ${base(path)}`, "差し替えました");
+  // 同じ名前があれば、確認して上書きする（差し替えは追加で行う）
+  const over = S.drafts.files.has(path);
+  if (over && !confirm(`「${name}」はすでにあります。上書きしますか`)) return;
+  await draftWrite(path, bytes, over ? `下書きを上書き: ${name}` : `下書きを追加: ${name}`, over ? "上書きしました" : "追加しました");
 }
 async function draftWrite(path, bytes, message, done) {
   busy = true;
@@ -622,7 +621,6 @@ document.addEventListener("click", async ev => {
     if (d.toDrafts) return await toDrafts(d.toDrafts);
     if (d.trash) return await trashDraft(d.trash);
     if ("draftAdd" in d) return await draftAdd();
-    if (d.draftReplace) return await draftReplace(d.draftReplace);
     if (d.draftRename) return await draftRename(d.draftRename);
     if (d.restore) return await restoreDraft(d.restore);
     if (d.toSite) { const sel = document.querySelector(`select[data-dest-for="${CSS.escape(d.toSite)}"]`); return await toSite(d.toSite, sel.value); }
