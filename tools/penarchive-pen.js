@@ -376,7 +376,7 @@ class PenLink {
     try { return await Promise.race([this.device.gatt.connect(), timeout(8000, "応答がありません")]); }
     catch (first) {
       this.log(`そのままではつながりませんでした（${describeError(first)}）`);
-      if (typeof this.device.watchAdvertisements !== "function") throw first;
+      if (typeof this.device.watchAdvertisements !== "function") { this.log("このブラウザには、ペンの電波を待つ機能（watchAdvertisements）がありません"); throw first; }
       try { this.device.gatt.disconnect(); } catch {}
       this.log("ペンの電波を待ちます（ペン先を押して起こしてください）");
       const ac = typeof AbortController === "function" ? new AbortController() : null;
