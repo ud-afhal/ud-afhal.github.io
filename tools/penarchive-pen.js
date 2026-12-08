@@ -6,7 +6,9 @@
 //
 // 安全のための決まり:
 // - Web Bluetooth のないブラウザ（iPad の Safari など）では何も表示しない。失敗してもページの他の機能には触らない。
-// - ペン本体のデータは消さない（転送は「残す」指定で頼む。消去の命令は送らない）。
+// - 取り込みではペン本体のデータを消さない（転送は「残す」指定で頼む）。
+//   消すのは「ペンを空にする」を押したときだけ。そのときも、ノートごとに受け取り直し、そのノートの筆跡が
+//   すべて GitHub の main にあると確かめた直後に、そのノートだけを消す（まだない筆跡が 1 画でもあれば残す）。
 // - 書き込むのは raw/<YYYYMMDD>-<連番>.json（アプリと同じ形式）と、それに合わせた manifest・レポートだけ。
 //   すでにある Stroke（同じ ID、またはリアルタイムとオフラインで二重に届いたもの）は加えないので、何度取り込んでも壊れない。
 // - PIN は、誤りの残りが少ないときは送らない（誤りが続くとペンが初期化され、データが消えるため）。
@@ -30,6 +32,7 @@ const CMD = {
   EVENT_BATT_ALARM: 0x61, EVENT_POWER_OFF: 0x62,
   RES_VERSION_INFO: 0x81, RES_COMPARE_PWD: 0x82, RES_PEN_STATE: 0x84,
   RES1_OFFLINE_NOTE_LIST: 0xa1, RES1_OFFLINE_DATA_INFO: 0xa3, RES2_OFFLINE_DATA: 0xa4,
+  REQ_DEL_OFFLINE_DATA_NOTE: 0x25, RES_DEL_OFFLINE_DATA_NOTE: 0xa5,
 };
 
 // ---------- バイト列 ----------
@@ -74,6 +77,8 @@ const req = {
   // transOption 2 = NextAndReserve（転送後もペンに残す）。圧縮あり。ページの指定なし（ノート全体）
   offlineData: (section, owner, note) => [CMD.REQ1_OFFLINE_DATA, ...le16(14), 2, 1, ...le32(((section << 24) | owner) >>> 0), ...le32(note), ...le32(0)],
   // OfflineDataAck: error 0 = 成功・1 = 失敗、transOp 1 = 続ける・0 = 止める
+  // DeleteOfflineDataNote: sectionOwner・ノートの数・ノート番号の並び
+  deleteNotes: (section, owner, notes) => [CMD.REQ_DEL_OFFLINE_DATA_NOTE, ...le16(5 + 4 * notes.length), ...le32(((section << 24) | owner) >>> 0), notes.length, ...notes.flatMap(n => le32(n))],
   ack: (packetId, ok, cont) => [CMD.RES2_OFFLINE_DATA, ok ? 0 : 1, ...le16(3), ...le16(packetId), cont ? 1 : 0],
 };
 
@@ -325,47 +330,71 @@ class PenLink {
     if (this.setting) { this.setting.retry = d[1]; }
     return false;
   }
+  /** ペンに残っているノートの一覧 */
+  async listNotes() {
+    this.send(req.noteList());
+    const p = await this.wait(q => q[0] === CMD.RES1_OFFLINE_NOTE_LIST, WATCHDOG_MS);
+    if (p[1] !== 0) throw new Error("ペンのノート一覧を読めませんでした");
+    return parseNoteList(p.slice(4, 4 + u16(p, 2)));
+  }
+  /** 1 冊のノートの筆跡を受け取る（ペン側は消さない）。onPct には 0〜100 を渡す。
+   *  壊れた区切りがあっても続けるが、そのときは complete が false になる */
+  async fetchNote(nt, onPct) {
+    const got = [];
+    let complete = true;
+    this.send(req.offlineData(nt.section, nt.owner, nt.note));
+    const info = await this.wait(q => q[0] === CMD.RES1_OFFLINE_DATA_INFO, WATCHDOG_MS);
+    if (info[1] !== 0) throw new Error("ペンからの転送が始まりませんでした");
+    const d = info.slice(4);
+    const total = u32(d, 4), count = u32(d, 0);
+    this.log(`ノート ${nt.section}.${nt.owner}.${nt.note}: ${count} 画`);
+    if (count === 0 || total === 0) return { strokes: got, count, complete };
+    let recv = 0;
+    for (;;) {
+      const q = await this.wait(x => x[0] === CMD.REQ2_OFFLINE_DATA, WATCHDOG_MS);
+      const h = parseOfflineHeader(q.slice(3, 3 + OFFLINE_HEADER));
+      const body = Uint8Array.from(q.slice(3 + OFFLINE_HEADER, 3 + OFFLINE_HEADER + (h.isZip ? h.sizeAfterZip : h.sizeBeforeZip)));
+      const end = h.position === 2;
+      let data = null;
+      try { data = h.isZip ? await inflate(body) : body; if (data.length !== h.sizeBeforeZip) throw new Error("size"); }
+      catch { data = null; }
+      this.send(req.ack(h.packetId, !!data, !end));
+      if (data) got.push(...parseOfflineStrokes(data, h, this.maxForce));
+      else { complete = false; this.log("壊れた区切りが 1 つありました（ペンに再送を頼みました）"); }
+      recv += h.sizeBeforeZip;
+      onPct?.(end ? 100 : Math.min(99, Math.round(recv * 100 / total)), got.length);
+      if (end) break;
+    }
+    return { strokes: got, count, complete };
+  }
   /** ペンに残っている筆跡をすべて受け取る（ペン側は消さない）。途中で失敗しても、それまでの分を返す */
   async fetchOffline(progress) {
     const got = [], notes = [];
     let error = null;
     try {
-      this.send(req.noteList());
-      const p = await this.wait(q => q[0] === CMD.RES1_OFFLINE_NOTE_LIST, WATCHDOG_MS);
-      if (p[1] !== 0) throw new Error("ペンのノート一覧を読めませんでした");
-      const list = parseNoteList(p.slice(4, 4 + u16(p, 2)));
+      const list = await this.listNotes();
       this.log(`ペンに残っているノート: ${list.length} 冊`);
       for (let i = 0; i < list.length; i++) {
         const nt = list[i];
         progress?.({ note: i + 1, notes: list.length, pct: 0, strokes: got.length });
-        this.send(req.offlineData(nt.section, nt.owner, nt.note));
-        const info = await this.wait(q => q[0] === CMD.RES1_OFFLINE_DATA_INFO, WATCHDOG_MS);
-        if (info[1] !== 0) throw new Error("ペンからの転送が始まりませんでした");
-        const d = info.slice(4);
-        const total = u32(d, 4), count = u32(d, 0);
-        this.log(`ノート ${nt.section}.${nt.owner}.${nt.note}: ${count} 画`);
-        if (count === 0 || total === 0) { notes.push(nt); continue; }
-        let recv = 0;
-        for (;;) {
-          const q = await this.wait(x => x[0] === CMD.REQ2_OFFLINE_DATA, WATCHDOG_MS);
-          const h = parseOfflineHeader(q.slice(3, 3 + OFFLINE_HEADER));
-          const body = Uint8Array.from(q.slice(3 + OFFLINE_HEADER, 3 + OFFLINE_HEADER + (h.isZip ? h.sizeAfterZip : h.sizeBeforeZip)));
-          const end = h.position === 2;
-          let data = null;
-          try { data = h.isZip ? await inflate(body) : body; if (data.length !== h.sizeBeforeZip) throw new Error("size"); }
-          catch { data = null; }
-          this.send(req.ack(h.packetId, !!data, !end));
-          if (data) got.push(...parseOfflineStrokes(data, h, this.maxForce));
-          else this.log("壊れた区切りが 1 つありました（ペンに再送を頼みました）");
-          recv += h.sizeBeforeZip;
-          progress?.({ note: i + 1, notes: list.length, pct: end ? 100 : Math.min(99, Math.round(recv * 100 / total)), strokes: got.length });
-          if (end) break;
-        }
+        const base = got.length;
+        const r = await this.fetchNote(nt, (pct, n) => progress?.({ note: i + 1, notes: list.length, pct, strokes: base + n }));
+        got.push(...r.strokes);
         notes.push(nt);
         await new Promise(r => setTimeout(r, 300));
       }
     } catch (e) { error = e; }
     return { strokes: got, notes, error };
+  }
+  /** ノートをペンから消す（REQ_DEL_OFFLINE_DATA_NOTE 0x25）。同じ section・owner のノートだけを 1 回で送る。
+   *  消えたノートの番号を返す */
+  async deleteNotes(section, owner, notes) {
+    this.send(req.deleteNotes(section, owner, notes));
+    const p = await this.wait(q => q[0] === CMD.RES_DEL_OFFLINE_DATA_NOTE, WATCHDOG_MS);
+    if (p[1] !== 0) throw new Error("ペンがノートの消去を受け付けませんでした");
+    const d = p.slice(4, 4 + u16(p, 2)), n = d[0] || 0, out = [];
+    for (let i = 0; i < n && 1 + i * 4 + 4 <= d.length; i++) out.push(u32(d, 1 + i * 4));
+    return out;
   }
   // リアルタイム送信（UsingNote、0x11）は頼まない。頼むとペンは接続中の筆跡を本体に残さずに送ってくるが、
   // 頼まなければ接続中に書いた筆跡も本体に残る（2026-12-09 に実機で確認）。このページは本体から取り込むだけにする
@@ -492,9 +521,9 @@ function view() {
   h += `</div>`;
   const s = ui.link?.setting;
   if (s && busy) h += `<p class="mute">電池 ${s.battery}%${s.charging ? "（充電中）" : ""}・ペンのメモリ ${s.memoryUsed}% 使用</p>`;
-  const label = { connecting: "ペンにつないでいます…", pin: "PIN を入れてください", fetching: "受信中…", saving: "保存中…" }[ui.phase];
+  const label = { connecting: "ペンにつないでいます…", pin: "PIN を入れてください", fetching: "受信中…", saving: "保存中…", clearing: "ノートごとに、取り込み済みか確かめてから消しています…" }[ui.phase];
   if (label) h += `<p><b>${label}</b></p>`;
-  if (ui.phase === "fetching" && ui.progress) { const p = ui.progress; h += `<p>ノート ${p.note} / ${p.notes}・${p.pct}%・${p.strokes} 画</p><progress max="100" value="${p.pct}" style="width:100%"></progress>`; }
+  if ((ui.phase === "fetching" || ui.phase === "clearing") && ui.progress) { const p = ui.progress; h += `<p>ノート ${p.note} / ${p.notes}・${p.pct}%・${p.strokes} 画</p><progress max="100" value="${p.pct}" style="width:100%"></progress>`; }
   if (ui.phase === "pin" && ui.pinAsk) {
     const a = ui.pinAsk;
     h += `<div class="status"><div class="row">PIN（ペンに設定した 4 桁）: <input id="penPin" type="password" inputmode="numeric" autocomplete="off" size="8"> `
@@ -510,8 +539,27 @@ function view() {
       + (r.clockCorrected ? `・ペン時計を補正 ${r.clockCorrected} 画` : "") + `</div>`
       + (r.message ? `<div class="mute" style="font-size:13px">${escH(r.message)}</div>` : "") + `</div>`;
   }
+  if (ui.cleared) {
+    const c = ui.cleared, n = c.deleted.reduce((a, d) => a + d.strokes, 0);
+    h += `<div class="status"><b>${c.deleted.length ? `ペンからノート ${c.deleted.length} 冊（${n} 画）を消しました` : "ペンから消したノートはありません"}</b>`
+      + (c.kept.length ? `<div class="mute" style="font-size:13px">残したノート ${c.kept.length} 冊: ${c.kept.map(k => `${escH(k.id)}（${escH(k.why)}）`).join("、")}</div>` : "") + `</div>`;
+  }
+  h += clearView(busy);
   if (ui.log.length) h += `<details class="more"><summary>通信の記録</summary><pre style="font-size:12px;white-space:pre-wrap">${escH(ui.log.join("\n"))}</pre></details>`;
   return h;
+}
+
+/** 「ペンを空にする」の欄。押し間違えないよう、開いて、もう一度押す 2 段にする */
+function clearView(busy) {
+  let h = `<details class="more" data-pen-clear ${ui.clearAsk ? "open" : ""}><summary>ペンを空にする（取り込み済みのノートを消す）</summary>`
+    + `<p class="mute">ペン本体のノートを 1 冊ずつ受け取り直し、その筆跡がすべてライブラリ（GitHub）にあると確かめた直後に、そのノートを消します。`
+    + `まだ取り込まれていない筆跡が 1 画でもあるノートは消さずに残します（あとで取り込んでから、もう一度押してください）。読み誤り・試験用紙の画は取り込まないので、ノートと一緒に消えます。`
+    + `消している間はペンで書かないでください（確かめてから消すまでのごく短い間に書いた画は、一緒に消えることがあります）。</p>`;
+  const pend = loadPending();
+  if (pend) h += `<p class="warn">まだ保存していない控えがあるので、先に保存し直してください。</p>`;
+  else if (ui.known && knownFirst()) h += `<button class="danger" data-pen-act="clearKnown" ${busy ? "disabled" : ""}>ペンを空にする（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="clear" ${busy ? "disabled" : ""}>ペンを選んで空にする</button>`;
+  else h += `<button class="danger" data-pen-act="clear" ${busy ? "disabled" : ""}>ペンを選んで空にする</button>`;
+  return h + `</details>`;
 }
 
 let running = false;
@@ -542,7 +590,7 @@ async function runImport(known = null) {
   // ブラウザの選択画面は、押した操作の中ですぐ呼ばないと開かない・すぐ閉じることがある（iOS の Bluefy など）。
   // 画面の書き換えより先に、ペンの選択を始める
   const connecting = link.connect(known);
-  ui.error = ""; ui.result = null; ui.progress = null; ui.phase = "connecting"; refresh();
+  ui.error = ""; ui.result = null; ui.cleared = null; ui.progress = null; ui.phase = "connecting"; refresh();
   try {
     let s = await connecting;
     try { localStorage.setItem(LAST_PEN_KEY, link.device.id); } catch {}
@@ -568,6 +616,54 @@ async function runImport(known = null) {
       : e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧に出ないときは、ペン先を押してペンを起こし、iPad のアプリなどほかの機器につながっていないかを確かめてください。" : describeError(e);
     log("中断: " + ui.error);
   } finally { running = false; ui.link = null; ui.pinAsk = null; refresh(); findKnown(); }
+}
+
+/** ペンを空にする: ノートごとに受け取り直し、すべての画が GitHub の main にあれば、すぐそのノートを消す */
+async function runClear(known = null) {
+  if (running || loadPending()) return;
+  running = true; ui.clearAsk = true;
+  const link = new PenLink(log); ui.link = link;
+  link.onEvent = e => { if (e.type === "disconnected") log("ペンとの接続が切れました"); };
+  const connecting = link.connect(known);   // 選択画面は押した操作の中ですぐ開く（runImport と同じ）
+  ui.error = ""; ui.result = null; ui.cleared = null; ui.progress = null; ui.phase = "connecting"; refresh();
+  const deleted = [], kept = [];
+  try {
+    const s = await connecting;
+    try { localStorage.setItem(LAST_PEN_KEY, link.device.id); } catch {}
+    if (known) setKnownFailed(false); else pickedHere = true;
+    await authorize(link, s);
+    ui.phase = "clearing"; refresh();
+    // 確かめる相手は、いま GitHub にある main（コミット済みの分だけを「取り込み済み」とみなす）
+    await host.loadAll(true);
+    const { L } = host;
+    const rawNames = [...L.files.keys()].filter(p => /^raw\/[^/]+\.json$/.test(p)).map(p => p.slice(4, -5));
+    const timeZone = (L.rawList || []).find(x => x?.timeZone)?.timeZone || "Asia/Tokyo";
+    const list = await link.listNotes();
+    log(`ペンに残っているノート: ${list.length} 冊`);
+    for (let i = 0; i < list.length; i++) {
+      const nt = list[i], id = `${nt.section}.${nt.owner}.${nt.note}`;
+      ui.progress = { note: i + 1, notes: list.length, pct: 0, strokes: 0 }; refresh();
+      const r = await link.fetchNote(nt, (pct, n) => { ui.progress = { note: i + 1, notes: list.length, pct, strokes: n }; refresh(); });
+      if (!r.complete) { kept.push({ id, why: "受信が欠けた" }); log(`ノート ${id}: 受信が欠けたので残します`); continue; }
+      const dry = ingest(r.strokes, L.rawList || [], rawNames, { now: Date.now(), timeZone });
+      if (dry.added > 0) { kept.push({ id, why: `未取り込み ${dry.added} 画` }); log(`ノート ${id}: まだ取り込まれていない ${dry.added} 画があるので残します`); continue; }
+      // 確かめた直後に消す（この間に書いた画が消える隙間を、できるだけ短くする）
+      const gone = await link.deleteNotes(nt.section, nt.owner, [nt.note]);
+      deleted.push({ id, strokes: r.strokes.length });
+      log(`ノート ${id}: ${r.strokes.length} 画がすべて取り込み済みなので消しました（ペンの返事: ${gone.length ? gone.join(", ") : "番号なし"}）`);
+      await new Promise(r => setTimeout(r, 300));
+    }
+    link.disconnect();
+    ui.phase = "done";
+  } catch (e) {
+    link.disconnect();
+    ui.phase = "error";
+    ui.error = (known ? "前に選んだペンにつながらないか、途中で止まりました" : "途中で止まりました") + `（${describeError(e)}）。消えたのは下に出ているノートだけです。`;
+    log("中断: " + ui.error);
+  } finally {
+    ui.cleared = { deleted, kept };
+    running = false; ui.link = null; ui.pinAsk = null; refresh(); findKnown();
+  }
 }
 let pinResolve = null, pinReject = null;
 function askPin(remaining) {
@@ -627,6 +723,8 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
   const a = b.dataset.penAct;
   if (a === "import") runImport();
   else if (a === "importKnown") runImport(ui.known);
+  else if (a === "clear") runClear();
+  else if (a === "clearKnown") runClear(ui.known);
   else if (a === "stop") { if (pinReject) { pinReject(new Error("やめました")); pinReject = pinResolve = null; } ui.link?.disconnect(); ui.link?.fail(new Error("中止しました")); }
   else if (a === "pin") {
     const pin = document.getElementById("penPin")?.value.trim() || "";
@@ -641,6 +739,8 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
   }
   else if (a === "drop") { if (confirm("このブラウザの控え（まだ保存していない受信分）を捨てますか。ペン本体のデータは残っています。")) { clearPending(); refresh(); } }
 });
+// 画面を書き換えても「ペンを空にする」の欄の開閉を保つ
+if (typeof document !== "undefined") document.addEventListener("toggle", e => { if (e.target?.matches?.("details[data-pen-clear]")) ui.clearAsk = e.target.open; }, true);
 if (typeof document !== "undefined") document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target?.id === "penPin") document.querySelector('[data-pen-act="pin"]')?.click(); });
 
 const supported = PenLink.supported();
