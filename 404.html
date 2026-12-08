@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ページが見つかりません | Chicken-generic over Rice</title>
+<!-- このページは存在しないあらゆるURLで返されるため，パスはすべて / から始める絶対パスで書く． -->
+<link rel="stylesheet" href="/style.css">
+<style>
+.notfound-photo { position: relative; margin: 1.5em 0 0; max-width: 640px; }
+.notfound-photo img { display: block; width: 100%; height: auto; border-radius: 6px; }
+.notfound-photo figcaption { position: absolute; right: 8px; bottom: 8px; padding: .15em .5em; border-radius: 4px; background: rgba(0, 0, 0, .55); color: #fff; font-size: .85em; line-height: 1.5; }
+.notfound-photo figcaption:empty { display: none; }
+</style>
+
+</head><body id="top"><header class="site-header"><a class="site-brand" href="/"><img src="/images/header.png" alt=""></a><nav class="site-nav" aria-label="メインナビゲーション"><a href="/">ホーム</a><a href="/materials.html">資料</a><a href="/updates.html">更新履歴</a><a href="/about.html">このサイトについて</a><a href="/links.html">リンク</a></nav>
+</header>
+<main class="paper">
+<h1>ページが見つかりません</h1>
+<p>お探しのページは存在しないか，移動または削除された可能性があります．URLに誤りがないかご確認ください．</p>
+<ul>
+<li><a href="/">ホームへ戻る</a></li>
+<li><a href="/materials.html">資料一覧を見る</a></li>
+<li><a href="/updates.html">更新履歴を見る</a></li>
+</ul>
+<figure class="notfound-photo">
+<img id="notfound-photo" src="/images/404/dogs-2026-12.webp" width="1200" height="676" alt="ソファでくつろぐ白とグレーの2匹の犬">
+<figcaption id="notfound-photo-date"><time datetime="2026-12-08">2026/12/08 撮影</time></figcaption>
+</figure>
+</main>
+<footer class="site-footer">© 2026 Ud.afhal</footer>
+<script>
+// 表示する写真の一覧．追加するときは images/404/ に置き，ここに1行足す．
+// date は撮影日（YYYY-MM-DD）．画像には書き込まず，写真の右下にテキストで重ねて表示する．
+// 読み込みのたびにランダムに1枚を選ぶ（JavaScriptが無効なら img の初期値を表示）．
+const NOT_FOUND_PHOTOS = [
+  { src: "/images/404/dogs-2026-12.webp", width: 1200, height: 676, alt: "ソファでくつろぐ白とグレーの2匹の犬", date: "2026-12-08" }
+];
+(() => {
+  const img = document.getElementById("notfound-photo");
+  const photo = NOT_FOUND_PHOTOS[Math.floor(Math.random() * NOT_FOUND_PHOTOS.length)];
+  if (!img || !photo) return;
+  img.src = photo.src;
+  img.width = photo.width;
+  img.height = photo.height;
+  img.alt = photo.alt;
+  const caption = document.getElementById("notfound-photo-date");
+  if (!caption) return;
+  caption.textContent = "";
+  if (photo.date) {
+    const time = document.createElement("time");
+    time.dateTime = photo.date;
+    time.textContent = photo.date.replaceAll("-", "/") + " 撮影";
+    caption.appendChild(time);
+  }
+})();
+</script>
+</body>
+</html>
