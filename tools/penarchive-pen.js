@@ -546,14 +546,10 @@ function view() {
   let h = `<h2>ペンから取り込む</h2>`;
   if (!supported) {
     return h + `<div class="status"><b>このブラウザでは使えません</b><div class="mute" style="font-size:14px;margin-top:4px">`
-      + `ペンとの通信（Web Bluetooth）に対応したブラウザが要ります。使えるのは、Mac・Windows・Android の Chrome または Edge、iPhone・iPad では Bluefy などの Web Bluetooth 対応ブラウザです。`
-      + `iPad・iPhone の Safari や Chrome、Mac の Safari、Firefox では使えません。iPad では、これまでどおりアプリで取り込んでください。</div></div>`;
+      + `Chrome・Edge（Mac・Windows・Android）か、iPad・iPhone では Bluefy で開いてください。</div></div>`;
   }
-  h += `<p class="mute">ペン先を押してペンを起こし、「ペンを選んで取り込む」を押して、一覧から「Neosmartpen」を選びます（登録は要りません。${IOS ? "iPad・iPhone では近くの機器がすべて出るので、スクロールして探してください。" : ""}）。`
-    + `一度選んだペンは、ブラウザが覚えていれば次から「取り込む」だけでつながります。`
-    + `ペン本体に残っている筆跡を受け取って保存し、接続を切ります。ペン本体のデータは消さず、取り込み済みの筆跡は加えません。このページにつないでいる間に書いた筆跡もペン本体に残るので、次の取り込みで入ります。`
-    + `iPad のアプリがペンにつながっていると一覧に出ません。終わるまでこのページを開いたままにしてください。</p>`;
-  if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
+  if (IOS) h += `<p class="mute">一覧に近くの機器がすべて出るので、「Neosmartpen」を探して選んでください。</p>`;
+  if (ui.available === false) h += `<p class="warn">Bluetooth が使えません（切れているか、許可されていません）。</p>`;
   h += `<div class="bar" style="margin:10px 0">`;
   const busy = !["idle", "done", "error"].includes(ui.phase) || !!live.link;
   if (ui.known && knownFirst()) h += `<button class="primary" data-pen-act="importKnown" ${busy ? "disabled" : ""}>取り込む（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選び直す</button>`;
@@ -571,12 +567,12 @@ function view() {
     const a = ui.pinAsk;
     h += `<div class="status"><div class="row">PIN（ペンに設定した 4 桁）: <input id="penPin" type="password" inputmode="numeric" autocomplete="off" size="8"> `
       + `<label class="mute"><input type="checkbox" id="penPinKeep"> このブラウザに覚える</label> <button class="primary" data-pen-act="pin">送る</button> <button data-pen-act="stop">やめる</button></div>`
-      + `<div class="mute" style="font-size:13px">誤りの残り ${a.remaining} 回（誤りが続くとペンが初期化されます。残りが ${MIN_REMAINING} 回を切ったら、このページからは送りません）</div></div>`;
+      + `<div class="mute" style="font-size:13px">誤りの残り ${a.remaining} 回（誤りが続くとペンが初期化されます）</div></div>`;
   }
   if (ui.error) h += `<p class="warn">${escH(ui.error)}</p>`;
   if (ui.result) {
     const r = ui.result;
-    h += `<div class="status"><b>${r.batch ? `${r.added} 画を加えました（raw/${escH(r.name)}.json）` : r.received ? "新しい筆跡はありませんでした（すべて取り込み済み）" : "ペンとの通信はできました。取り込む筆跡はありませんでした"}</b>`
+    h += `<div class="status"><b>${r.batch ? `${r.added} 画を加えました（raw/${escH(r.name)}.json）` : r.received ? "新しい筆跡はありませんでした（すべて取り込み済み）" : "ペンに筆跡はありませんでした"}</b>`
       + `<div class="mute" style="font-size:13px">受け取った ${r.received} 画・取り込み済み ${r.duplicates} 画`
       + (r.misread ? `・読み誤り ${r.misread} 画` : "") + (r.testSheet ? `・試験用紙 ${r.testSheet} 画` : "")
       + (r.clockCorrected ? `・ペン時計を補正 ${r.clockCorrected} 画` : "") + `</div>`
@@ -595,10 +591,8 @@ function view() {
 
 /** 「ペンを空にする」の欄。押し間違えないよう、開いて、もう一度押す 2 段にする */
 function clearView(busy) {
-  let h = `<details class="more" data-pen-clear ${ui.clearAsk ? "open" : ""}><summary>ペンを空にする（取り込み済みのノートを消す）</summary>`
-    + `<p class="mute">ペン本体のノートを 1 冊ずつ受け取り直し、その筆跡がすべてライブラリ（GitHub）にあると確かめた直後に、そのノートを消します。`
-    + `まだ取り込まれていない筆跡が 1 画でもあるノートは消さずに残します（あとで取り込んでから、もう一度押してください）。読み誤り・試験用紙の画は取り込まないので、ノートと一緒に消えます。`
-    + `消している間はペンで書かないでください（確かめてから消すまでのごく短い間に書いた画は、一緒に消えることがあります）。</p>`;
+  let h = `<details class="more" data-pen-clear ${ui.clearAsk ? "open" : ""}><summary>ペンを空にする</summary>`
+    + `<p class="mute">未取り込みの画があるノートは残します。消している間は書かないでください。</p>`;
   const pend = loadPending();
   if (pend) h += `<p class="warn">まだ保存していない控えがあるので、先に保存し直してください。</p>`;
   else if (ui.known && knownFirst()) h += `<button class="danger" data-pen-act="clearKnown" ${busy ? "disabled" : ""}>ペンを空にする（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="clear" ${busy ? "disabled" : ""}>ペンを選んで空にする</button>`;
@@ -649,7 +643,7 @@ async function runImport(known = null) {
       if (!storePending(got.strokes)) log("このブラウザに控えを置けませんでした（容量）。このまま保存します");
       ui.phase = "saving"; refresh();
       await savePending();
-    } else ui.result = { received: 0, duplicates: 0, added: 0, message: got.error ? "" : "ペン本体に残っている筆跡はありませんでした（まだ書いていないか、iPad のアプリで取り込んでペンから消した後です）。ペンとの接続は切りました。" };
+    } else ui.result = { received: 0, duplicates: 0, added: 0, message: got.error ? "" : "" };
     if (got.error) ui.error = `受信が途中で止まりました（受け取った分は保存しました）: ${got.error.message}。もう一度取り込めば続きを受け取れます。`;
     ui.phase = "done";
   } catch (e) {
@@ -901,9 +895,8 @@ function strokesSvg(list, w = 640, h = 260) {
   return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:${w}px;height:auto;background:var(--card);border-radius:8px">${body}</svg>`;
 }
 function testView() {
-  let h = `<p class="mute">試験用紙などに書いた線を、ライブラリに保存せずにそのまま表示します。ページの番号・座標・点の抜け（赤）を確かめるためのものです。</p>`
-    + `<div class="bar"><button data-pen-act="testClear" ${live.strokes.length ? "" : "disabled"}>消去</button></div>`;
-  if (!live.strokes.length) return h + `<p class="mute">${live.link ? "ペンで書いてください。" : ""}</p>`;
+  if (!live.strokes.length) return live.link ? `<p class="mute">ペンで書いてください。</p>` : "";
+  let h = `<div class="bar"><button data-pen-act="testClear">消去</button></div>`;
   const order = [];
   for (const s of live.strokes) { const k = pageKey(s.page); if (!order.includes(k)) order.push(k); }
   for (const key of order.reverse()) {
@@ -936,7 +929,7 @@ function calRecord() {
 }
 function calView() {
   const label = CAL_LABELS[live.target], groups = live.captured.length ? calGroups().length : 0;
-  let h = `<p class="mute">紙を横向きのまま、下の文字を信号ゾーンと同じ大きさで横に何回か書き、「記録」を押します。ふだんの作業用紙の余白などに書いてかまいません（この画面で書いたものはノートに入りません）。記号は見本があるときだけ読みます。</p>`;
+  let h = `<p class="mute">下の文字を信号ゾーンと同じ大きさで横に何回か書き、「記録」を押します。</p>`;
   h += `<div class="status" style="display:flex;gap:18px;align-items:center"><div style="font-size:64px;line-height:1;min-width:70px">${escH(label)}</div>`
     + `<div><div>${calCount(live.target)} / ${CAL_PER_LABEL} 回</div><div class="mute" style="font-size:13px">${live.captured.length ? `${groups} 文字分を受信` : "まだ書かれていません"}</div></div></div>`;
   if (live.captured.length) h += strokesSvg(live.captured, 640, 140);
@@ -990,7 +983,7 @@ async function calSave() {
 const POWER_OFF_CHOICES = [5, 10, 20, 30, 60];
 function settingsView() {
   const s = live.link?.setting;
-  if (!s) return `<p class="mute">つなぐと、電池・メモリ・ペンの音などを表示し、変えられます。</p>`;
+  if (!s) return "";
   let h = `<table style="font-size:14px"><tr><td class="mute">ペン</td><td>${escH(live.link.version?.deviceName || live.link.device?.name || "")}（ファームウェア ${escH(live.link.version?.firmware || "?")}）</td></tr>`
     + `<tr><td class="mute">電池</td><td>${s.battery}%${s.charging ? "（充電中）" : ""}</td></tr>`
     + `<tr><td class="mute">メモリ</td><td>${s.memoryUsed}% 使用</td></tr>`
@@ -998,7 +991,6 @@ function settingsView() {
     + `<tr><td class="mute">PIN</td><td>${s.lock ? "あり" : "なし"}</td></tr>`
     + `<tr><td class="mute">ペンの音</td><td>${s.beep === 1 ? "オン" : s.beep === 0 ? "オフ" : "?"} <button data-pen-act="setBeep" data-v="${s.beep === 1 ? 0 : 1}" ${live.busy ? "disabled" : ""}>${s.beep === 1 ? "消す" : "鳴らす"}</button></td></tr>`
     + `<tr><td class="mute">自動で電源が切れるまで</td><td>${s.autoPowerOff} 分 <select id="penPowerOff" ${live.busy ? "disabled" : ""}>${POWER_OFF_CHOICES.map(m => `<option value="${m}" ${m === s.autoPowerOff ? "selected" : ""}>${m} 分</option>`).join("")}</select> <button data-pen-act="setPowerOff" ${live.busy ? "disabled" : ""}>変える</button></td></tr></table>`;
-  h += `<p class="mute" style="font-size:13px">ペン本体への保存は、オフにすると書いたものが残らなくなるので、ここでは変えません。</p>`;
   return h;
 }
 async function liveSet(type, value) {
@@ -1021,14 +1013,14 @@ function liveView(busy) {
   let h = `<h2 style="margin-top:28px">受信テスト・較正・ペンの設定</h2>`;
   h += `<div class="bar" style="margin:6px 0">` + [["test", "受信テスト"], ["calib", "数字と記号の較正"], ["settings", "ペンの設定"]].map(([m, l]) =>
     `<button data-pen-act="liveMode" data-m="${m}" class="${live.mode === m ? "primary" : ""}">${l}</button>`).join(" ") + `</div>`;
-  if (live.mode !== "settings") h += `<p class="warn" style="font-size:13px">つないでいる間は、ペンが書いたものをこのページへ送り、ペン本体には残しません（ノートにも入りません）。ふだんのノートは切断してから書いてください。このページが裏に回る・ほかのタブへ移る・10 分書かないと、自動で切断します。</p>`;
+  if (live.mode !== "settings") h += `<p class="warn" style="font-size:13px">つないでいる間に書いたものはペンに残りません。ノートは切断してから書いてください。</p>`;
   if (on) h += `<p><b>つながっています</b>（${escH(live.link.device?.name || "")}） <button data-pen-act="liveStop">切断</button></p>`;
   else if (live.phase === "connecting") h += `<p><b>ペンにつないでいます…</b> <button data-pen-act="liveStop">中止</button></p>`;
   else if (ui.known && knownFirst()) h += `<div class="bar"><button class="primary" data-pen-act="liveKnown" ${busy ? "disabled" : ""}>つなぐ（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="livePick" ${busy ? "disabled" : ""}>ペンを選び直す</button></div>`;
   else h += `<div class="bar"><button class="primary" data-pen-act="livePick" ${busy ? "disabled" : ""}>ペンを選んでつなぐ</button></div>`;
   if (live.error) h += `<p class="warn">${escH(live.error)}</p>`;
   h += live.mode === "test" ? testView() : live.mode === "calib" ? calView() : settingsView();
-  if (live.mode === "settings" && ui.known && !on) h += `<p><button class="danger" data-pen-act="forget">このペンを忘れる</button> <span class="mute" style="font-size:13px">次からは選択画面で選びます。覚えた PIN も消します。</span></p>`;
+  if (live.mode === "settings" && ui.known && !on) h += `<p><button class="danger" data-pen-act="forget">このペンを忘れる</button></p>`;
   return h;
 }
 if (typeof document !== "undefined") {
