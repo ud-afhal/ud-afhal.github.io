@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src https://api.github.com; form-action 'none'; base-uri 'none'">
 <title>PenArchive ライブラリ</title>
 <!--
   PenArchive のライブラリ（リポジトリの main）をブラウザで見て、訂正（corrections.json）で直すためのページ。
@@ -15,74 +15,90 @@
   書き込むのは corrections.json だけ。raw・manifest・レポートは読むだけ（manifest・レポートはアプリが作り直す出力）。
 -->
 <style>
-/* ホームページ（ud-afhal.org）の style.css・materials/editor.html に合わせる。単体でも開けるように中に書く */
-:root { --bg:#f5eded; --fg:#202020; --line:#8d8585; --soft:#faf7f7; --mute:#555; --acc:#0000ee; --visited:#a00000; --warn:#a00000; }
+/* iPad のアプリ（SwiftUI の標準の見た目）に近づける。読みやすさと押しやすさを優先する。単体でも開けるように中に書く */
+:root { color-scheme:light dark;
+  --bg:#f2f2f7; --card:#fff; --fg:#1c1c1e; --mute:#8a8a8e; --line:#d8d8dc; --acc:#007aff; --accSoft:#e5f0ff; --warn:#d70015; --hover:#ececf1; }
+@media (prefers-color-scheme: dark) { :root { --bg:#000; --card:#1c1c1e; --fg:#f2f2f7; --mute:#98989f; --line:#38383a; --acc:#0a84ff; --accSoft:#0a84ff33; --warn:#ff453a; --hover:#2c2c2e; } }
 * { box-sizing:border-box; }
-body { margin:0; font:16px/1.55 Arial, "Yu Gothic", "Meiryo", sans-serif; color:var(--fg); background:var(--bg); }
-button, input, select { font:inherit; font-size:14px; color:inherit; }
-button { border:1px solid var(--line); background:transparent; border-radius:2px; padding:4px 10px; cursor:pointer; }
-button:hover:not(:disabled) { background:var(--soft); }
-button:disabled { opacity:.45; cursor:default; }
-button.primary { background:var(--fg); border-color:var(--fg); color:#fff; }
-button.link { border:none; padding:0; color:var(--acc); background:none; text-decoration:underline; }
-button.link:hover { color:var(--visited); background:none; }
-input, select { border:1px solid var(--line); background:#fff; border-radius:2px; padding:3px 6px; }
-header { display:flex; align-items:center; gap:18px; padding:8px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; flex-wrap:wrap; }
-header .brand { display:flex; align-items:center; gap:10px; color:var(--fg); text-decoration:none; font-weight:600; }
-header .brand img { display:block; height:34px; width:auto; }
-header nav { display:flex; gap:18px; }
-header nav button { border:none; padding:0; background:none; color:var(--acc); text-decoration:underline; font-size:16px; }
-header nav button:hover { background:none; color:var(--visited); }
-header nav button.on { color:var(--fg); text-decoration:none; font-weight:700; }
+body { margin:0; font:16px/1.5 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; color:var(--fg); background:var(--bg); -webkit-tap-highlight-color:transparent; }
+button, input, select { font:inherit; font-size:15px; color:inherit; }
+button { border:none; background:var(--accSoft); color:var(--acc); border-radius:9px; padding:8px 14px; min-height:36px; cursor:pointer; font-weight:500; }
+button:hover:not(:disabled) { filter:brightness(.96); }
+button:disabled { opacity:.4; cursor:default; }
+button.primary { background:var(--acc); color:#fff; }
+button.danger { color:var(--warn); background:color-mix(in srgb, var(--warn) 12%, transparent); }
+button.link { background:none; padding:4px 6px; min-height:0; color:var(--acc); font-weight:400; }
+input, select { border:1px solid var(--line); background:var(--card); border-radius:9px; padding:7px 10px; min-height:36px; }
+header { display:flex; align-items:center; gap:14px; padding:10px 18px; position:sticky; top:0; z-index:5; flex-wrap:wrap;
+  background:color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); border-bottom:1px solid var(--line); }
+header .brand { font-weight:700; font-size:19px; color:var(--fg); text-decoration:none; }
+header nav { display:flex; background:var(--hover); border-radius:10px; padding:3px; gap:2px; flex-wrap:wrap; }
+header nav button { background:none; color:var(--fg); min-height:30px; padding:5px 14px; border-radius:8px; font-weight:500; }
+header nav button.on { background:var(--card); box-shadow:0 1px 3px rgba(0,0,0,.15); }
 header .grow { flex:1; }
 #staged { display:none; align-items:center; gap:8px; }
 #staged.on { display:flex; }
+#stagedN { color:var(--acc); font-weight:600; }
 .mute { color:var(--mute); }
 .warn { color:var(--warn); }
-main { display:flex; min-height:calc(100vh - 51px); }
-aside { width:230px; flex:none; background:var(--soft); border-right:1px solid var(--line); padding:10px 0; overflow:auto; }
-aside .binder { padding:8px 14px 2px; font-weight:700; display:flex; justify-content:space-between; align-items:center; }
-aside .note { padding:2px 14px 2px 26px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
-aside .note:hover { background:var(--bg); }
-aside .note.on { background:var(--bg); font-weight:700; box-shadow:inset 3px 0 0 var(--fg); }
-section#view { flex:1; padding:16px 20px; overflow:auto; }
-h2 { font-size:1.35rem; line-height:1.4; margin:0 0 4px; display:flex; align-items:center; gap:12px; }
-h2 button.link { font-size:14px; font-weight:400; }
-.bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0 14px; }
-.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:14px; }
-.card { border:1px solid var(--line); border-radius:2px; padding:6px; cursor:pointer; background:var(--soft); }
-.card:hover { border-color:var(--fg); }
+main { display:flex; min-height:calc(100vh - 58px); }
+aside { width:260px; flex:none; padding:14px 10px; overflow:auto; }
+aside .binder { padding:14px 10px 4px; font-size:13px; font-weight:600; color:var(--mute); display:flex; justify-content:space-between; align-items:center; }
+aside .binder button.link { font-size:13px; }
+aside .note { margin:0; padding:10px 12px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; background:var(--card); }
+aside .binder + .note { border-radius:10px 10px 0 0; }
+aside .note:has(+ .binder), aside .note:last-of-type { border-radius:0 0 10px 10px; }
+aside .binder + .note:has(+ .binder), aside .binder + .note:last-of-type { border-radius:10px; }
+aside .note + .note { border-top:1px solid var(--line); }
+aside .note:hover { background:var(--hover); }
+aside .note.on { background:var(--acc); color:#fff; }
+aside .note.on .mute, aside .note.on .warn { color:#fff; }
+section#view { flex:1; padding:18px 24px 40px; overflow:auto; min-width:0; }
+h2 { font-size:28px; font-weight:700; line-height:1.2; margin:4px 0 6px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+h2 button { font-size:15px; }
+.bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:10px 0 16px; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:18px; }
+.card { background:var(--card); border-radius:12px; padding:8px; cursor:pointer; box-shadow:0 1px 3px rgba(0,0,0,.08); border:2px solid transparent; transition:transform .1s; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
+.card:hover { transform:translateY(-1px); box-shadow:0 4px 12px rgba(0,0,0,.12); }
 .card.excluded { opacity:.4; }
-.card.picked { outline:3px solid var(--fg); }
-.card.drop { border-color:var(--fg); border-right-width:5px; }
-.tag { font-size:11px; border:1px solid var(--line); border-radius:2px; padding:0 4px; margin-left:4px; color:var(--mute); }
-input[type=range] { width:100%; }
-.keys { display:flex; flex-wrap:wrap; gap:3px; margin:4px 0; }
-.keys button { padding:2px 7px; min-width:28px; }
-.card .cap { display:flex; justify-content:space-between; font-size:13px; margin-top:4px; }
-svg.page { width:100%; height:auto; display:block; background:#fff; border:1px solid #ddd; }
-.detail { display:flex; gap:20px; align-items:flex-start; }
-.detail .big { flex:1; max-width:1000px; }
-.detail .side { width:260px; flex:none; font-size:14px; }
-.detail .side .row { margin:0 0 12px; }
-.detail .side label { display:block; font-size:13px; color:var(--mute); margin-bottom:2px; }
-table { border-collapse:collapse; width:100%; font-size:14px; }
-td, th { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
-th { font-weight:400; color:var(--mute); font-size:13px; }
-code { font:12px ui-monospace, Consolas, monospace; overflow-wrap:anywhere; }
-svg.prev { width:90px; height:56px; background:#fff; border:1px solid #ddd; }
+.card.picked { border-color:var(--acc); }
+.card.drop { border-color:var(--acc); border-right-width:6px; }
+.card .cap { display:flex; justify-content:space-between; align-items:center; font-size:14px; margin-top:6px; padding:0 2px; }
+.tag { font-size:11px; background:var(--accSoft); color:var(--acc); border-radius:5px; padding:1px 6px; margin-left:6px; font-weight:600; }
+svg.page { width:100%; height:auto; display:block; background:#fff; border-radius:6px; border:1px solid #e5e5ea; }
+.detail { display:flex; gap:22px; align-items:flex-start; }
+.detail .big { flex:1; max-width:1000px; min-width:0; }
+.detail .side { width:300px; flex:none; background:var(--card); border-radius:12px; padding:6px 14px; }
+.detail .side .row { padding:10px 0; border-bottom:1px solid var(--line); }
+.detail .side .row:last-child { border-bottom:none; }
+.detail .side label { display:block; font-size:13px; color:var(--mute); margin-bottom:6px; }
+.detail .side select { max-width:170px; }
+input[type=range] { width:100%; min-height:28px; accent-color:var(--acc); padding:0; border:none; background:none; }
+table { border-collapse:separate; border-spacing:0; width:100%; font-size:15px; background:var(--card); border-radius:12px; overflow:hidden; }
+td, th { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
+tr:last-child td { border-bottom:none; }
+th { font-weight:500; color:var(--mute); font-size:13px; }
+code { font:12px ui-monospace, Menlo, Consolas, monospace; overflow-wrap:anywhere; color:var(--mute); }
+svg.prev { width:96px; height:58px; background:#fff; border:1px solid #e5e5ea; border-radius:6px; }
 tr.del td { text-decoration:line-through; opacity:.5; }
-tr.add td { background:var(--soft); }
-#login { max-width:460px; margin:60px auto; padding:0 16px; }
-#login .row { margin:10px 0; }
+tr.add td { background:var(--accSoft); }
+.keys { display:flex; flex-wrap:wrap; gap:5px; margin:6px 0; }
+.keys button { padding:6px 10px; min-width:38px; }
+#login { max-width:460px; margin:80px auto; padding:24px; background:var(--card); border-radius:14px; }
+#login .row { margin:12px 0; }
 #login input { width:100%; }
-#msg { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:var(--fg); color:#fff; padding:6px 14px; border-radius:2px; display:none; z-index:9; }
-@media (max-width:700px) { main { display:block; } aside { width:auto; border-right:none; border-bottom:1px solid var(--line); } .detail { display:block; } .detail .side { width:auto; margin-top:12px; } }
+#msg { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg); color:var(--bg); padding:10px 18px; border-radius:12px; display:none; z-index:9; box-shadow:0 6px 20px rgba(0,0,0,.25); }
+#menu { position:fixed; z-index:20; background:var(--card); border-radius:12px; box-shadow:0 10px 40px rgba(0,0,0,.25); min-width:220px; padding:5px; display:none; }
+#menu button { display:block; width:100%; text-align:left; background:none; color:var(--fg); font-weight:400; border-radius:7px; }
+#menu button:hover { background:var(--hover); }
+#menu button.danger { color:var(--warn); }
+#menu hr { border:none; border-top:1px solid var(--line); margin:4px 6px; }
+@media (max-width:760px) { main { display:block; } aside { width:auto; } .detail { display:block; } .detail .side { width:auto; margin-top:14px; } h2 { font-size:24px; } }
 </style>
 </head>
 <body>
 <header>
-  <a class="brand" href="/"><img src="/images/header.png" alt="" onerror="this.remove()">PenArchive</a>
+  <span class="brand">PenArchive</span>
   <nav id="tabs">
     <button data-tab="notes" class="on">ノート</button>
     <button data-tab="pending">要確認</button>
@@ -108,6 +124,7 @@ tr.add td { background:var(--soft); }
   <div class="row"><button class="primary" id="go">開く</button> <span class="warn" id="loginErr"></span></div>
 </div>
 <div id="msg"></div>
+<div id="menu"></div>
 <script>
 "use strict";
 // ---------- 設定 ----------
@@ -463,10 +480,10 @@ function viewNote(n) {
   if (n.pending?.length) h += `<p class="warn">要確認 ${n.pending.length} 件</p>`;
   const others = L.notes.filter(x => x.id !== n.id && !x.excluded);
   h += `<div class="bar"><button data-pick>${picking ? "選択をやめる" : "選択"}</button>`;
-  if (picking) h += `<span>${picked.size} 枚</span><button data-bulk="trash" ${picked.size ? "" : "disabled"}>ゴミ箱へ</button>
+  if (picking) h += `<span>${picked.size} 枚</span><button class="danger" data-bulk="trash" ${picked.size ? "" : "disabled"}>ゴミ箱へ</button>
     <select id="bulkTo">${others.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select><button data-bulk="move" ${picked.size ? "" : "disabled"}>移す</button>
     <select id="bulkRot">${[0, 90, 180, 270].map(r => `<option value="${r}">${r}°</option>`).join("")}</select><button data-bulk="rot" ${picked.size ? "" : "disabled"}>向きをそろえる</button>`;
-  else h += `<span class="mute" style="font-size:13px">ドラッグで並べ替え（落とした先のページの後ろへ）</span>`;
+  else h += `<span class="mute" style="font-size:13px">長押し・右クリックでメニュー。ドラッグで並べ替え（落とした先の後ろへ）</span>`;
   h += `</div><div class="grid">`;
   n.pages.forEach((p, i) => {
     if (!vis(p)) return;
@@ -488,7 +505,7 @@ function viewPage(n) {
   h += `<div class="detail"><div class="big"><div id="bigSvg">${pageSVG(p, L.strokes, undefined, cut)}</div>`;
   h += `<input type="range" id="cut" min="0" max="${Math.max(0, nS - 1)}" value="${cut}"><div class="bar" style="margin-top:4px"><span id="cutAt" class="mute" style="font-size:13px">${cutLabel(p)}</span></div>`;
   h += `<div class="bar"><button data-act="split" data-pid="${esc(p.id)}" ${cut > 0 ? "" : "disabled"}>ここから新しいページ</button>`;
-  h += `<select id="declV">${declOptions()}</select><input id="declIn" size="5" placeholder="Γ3"><button data-act="declare" data-pid="${esc(p.id)}">ここに宣言を足す</button></div>`;
+  h += `<select id="declV" style="max-width:240px">${declOptions()}</select><input id="declIn" size="5" placeholder="Γ3"><button data-act="declare" data-pid="${esc(p.id)}">ここに宣言を足す</button></div>`;
   const join = joinAction(n, i);
   if (join) h += `<div class="bar"><button data-act="join" data-pid="${esc(p.id)}">前のページとつなぐ</button><span class="mute" style="font-size:13px">${esc(join.label)}</span></div>`;
   h += `</div><div class="side">`;
@@ -498,7 +515,7 @@ function viewPage(n) {
   h += `<div class="row"><label>向き（${esc({ auto: "自動", "auto?": "自動・曖昧", corrected: "訂正", pinned: "固定" }[p.orientationBy] || "自動")}）</label><button data-act="orient" data-key="${esc(key)}" data-v="${(o + 270) % 360}" title="左に回す">↺</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 90) % 360}" title="右に回す">↻</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 180) % 360}">上下</button> <span class="mute">${o}°</span></div>`;
   h += `<div class="row"><label>移す</label><select id="pMove">${notes.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select> <button data-act="move" data-key="${esc(key)}">移す</button></div>`;
   h += `<div class="row"><label>並べ替え</label><select id="pAfter">${others.map(x => `<option value="${esc(x.strokes?.[0] || x.created)}">${n.pages.indexOf(x) + 1} 枚目の後</option>`).join("")}</select> <button data-act="after" data-key="${esc(key)}">移す</button></div>`;
-  h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
+  h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button class="danger" data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
   const src = [...new Set((p.strokes || []).map(id => L.rawOf?.get(id)).filter(Boolean))];
   h += `<div class="row"><label>生データ</label>${src.map(x => `<code>${esc(x)}</code>`).join("<br>") || "—"}<div class="mute" style="font-size:12px">${p.strokes?.length || 0} 画 · <code>${esc(key)}</code></div></div>`;
   return h + `</div></div>`;
@@ -674,6 +691,9 @@ document.addEventListener("click", async ev => {
   if (d.renameBinder) { const b = L.binders.find(x => x.id === d.renameBinder); const t2 = prompt("バインダの名前", b.title); if (t2 && t2.trim() && t2 !== b.title) stage({ binder: b.id, title: t2.trim() }); return; }
   if (d.renameNote) { const n = L.notes.find(x => x.id === d.renameNote); const t2 = prompt("ノートの名前", n.title); if (t2 && t2.trim() && t2 !== n.title) stage({ note: n.id, title: t2.trim() }); return; }
   if (d.excludeNote) { const n = L.notes.find(x => x.id === d.excludeNote); if (confirm(`「${n.title}」をゴミ箱へ移しますか`)) stage({ note: n.id, exclude: true }); return; }
+  if (t.closest("#menu")) closeMenu();
+  if (d.menuMove) return stage({ pageOf: d.key, note: d.menuMove });
+  if (d.pickOne) { picking = true; picked.clear(); picked.add(d.pickOne); return render(); }
   if ("pick" in d) { picking = !picking; picked.clear(); return render(); }
   if (d.bulk) {
     const n = L.notes.find(x => x.id === sel.note); const ps = n.pages.filter(p => picked.has(p.id));
@@ -740,6 +760,32 @@ document.addEventListener("input", e => {
   $("#cutAt").textContent = cutLabel(p);
   const b = document.querySelector('[data-act="split"]'); if (b) b.disabled = cut <= 0;
 });
+// ページの一覧のメニュー（右クリック・長押し）。アプリの長押しメニューと同じ使い方
+function openMenu(pid, x, y) {
+  const n = L.notes.find(q => q.id === sel.note), p = n?.pages.find(q => q.id === pid); if (!p) return;
+  const k = esc(p.strokes?.[0] || p.created), o = p.orientation || 0;
+  const others = L.notes.filter(q => q.id !== n.id && !q.excluded);
+  let h = `<button data-page="${esc(pid)}">開く</button><hr>`;
+  h += `<button data-act="orient" data-key="${k}" data-v="${(o + 270) % 360}">↺ 左に回す</button><button data-act="orient" data-key="${k}" data-v="${(o + 90) % 360}">↻ 右に回す</button><button data-act="orient" data-key="${k}" data-v="${(o + 180) % 360}">上下を入れ替える</button><hr>`;
+  h += others.map(q => `<button data-menu-move="${esc(q.id)}" data-key="${k}">${esc(q.title)} へ移す</button>`).join("") + `<hr>`;
+  h += `<button data-pick-one="${esc(pid)}">選択</button>`;
+  h += p.excluded ? `<button data-restore-page="${esc(pid)}">ゴミ箱から戻す</button>` : `<button class="danger" data-act="exclude" data-key="${k}">ゴミ箱へ</button>`;
+  const m = $("#menu"); m.innerHTML = h; m.style.display = "block";
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 8) + "px"; m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
+}
+const closeMenu = () => { $("#menu").style.display = "none"; };
+document.addEventListener("contextmenu", e => { const c = e.target.closest?.("#view .card[data-page]"); if (!c || picking) return; e.preventDefault(); openMenu(c.dataset.page, e.clientX, e.clientY); });
+let press = null;
+document.addEventListener("pointerdown", e => {
+  if (!e.target.closest?.("#menu")) closeMenu();
+  const c = e.target.closest?.("#view .card[data-page]"); if (!c || e.pointerType === "mouse" || picking) return;
+  press = setTimeout(() => { press = "fired"; openMenu(c.dataset.page, e.clientX, e.clientY); }, 500);
+});
+["pointerup", "pointercancel", "pointermove"].forEach(t => document.addEventListener(t, e => { if (press && press !== "fired" && (t !== "pointermove" || Math.abs(e.movementX) + Math.abs(e.movementY) > 6)) { clearTimeout(press); press = null; } }));
+// 長押しのあとの click でページを開かない
+document.addEventListener("click", e => { if (press === "fired") { press = null; if (!e.target.closest("#menu")) { e.stopPropagation(); e.preventDefault(); } } }, true);
+
 // ドラッグで並べ替え: 落とした先のページの後ろへ（訂正 after）
 let dragId = null;
 document.addEventListener("dragstart", e => { const c = e.target.closest?.("[data-page]"); if (c) { dragId = c.dataset.page; e.dataTransfer.effectAllowed = "move"; } });
