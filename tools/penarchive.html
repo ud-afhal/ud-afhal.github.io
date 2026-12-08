@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com; form-action 'none'; base-uri 'none'">
+<!-- 公開の版。公開のとき scripts/compile.js が「コミット・公開日時」に書き換える（手元で開くと dev） -->
+<meta name="pa-version" content="dev">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; form-action 'none'; base-uri 'none'">
 <title>PenArchive ライブラリ</title>
 <!--
   PenArchive のライブラリ（リポジトリの main）をブラウザで見て、整理し、訂正するためのページ。
@@ -1139,7 +1141,8 @@ $("#more").onclick = e => {
   const m = $("#menu");
   m.innerHTML = MENU_TABS.map(t => `<button data-tab="${t.id}">${esc(t.label)}</button>`).join("") + `<hr><button data-worksheet>作業用紙の PDF</button><hr>`
     + `<button data-reload>再読み込み</button><button data-token-reveal-key="pa.token">トークンを表示（一時的）</button><button class="danger" data-logout>トークンを消す</button>`
-    + (L.head ? `<div class="info">最終更新 ${esc(fmtTime(L.head.date))}</div>` : "");
+    + (L.head ? `<div class="info">最終更新 ${esc(fmtTime(L.head.date))}</div>` : "")
+    + `<div class="info">ページの版 ${esc(PAGE_VERSION)}</div>`;
   m.style.display = "block";
   const r = $("#more").getBoundingClientRect(), w = m.getBoundingClientRect().width;
   m.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px"; m.style.top = (r.bottom + 6) + "px";
@@ -1158,6 +1161,29 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowRight") document.querySelector('[data-step="1"]')?.click();
   if (e.key === "Escape") document.querySelector("[data-back]")?.click();
 });
+
+// ---------- ページの版 ----------
+// 公開のたびに版が変わる。開いたときと、前面に戻ったときに、公開中の版（penarchive-version.json）と比べ、
+// 違っていれば再読み込みを勧める（GitHub Pages は最大 10 分ほど古い版を返すことがあるため）
+const PAGE_VERSION = document.querySelector('meta[name="pa-version"]')?.content || "dev";
+async function checkVersion() {
+  if (PAGE_VERSION === "dev") return;
+  try {
+    const r = await fetch(`penarchive-version.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!r.ok) return;
+    const v = await r.json();
+    if (v.version && v.version !== PAGE_VERSION && !$("#newVersion")) {
+      const d = document.createElement("div");
+      d.id = "newVersion"; d.className = "status";
+      d.style.cssText = "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:50;box-shadow:0 2px 12px rgba(0,0,0,.2)";
+      d.innerHTML = `新しい版が公開されています（${esc(v.version)}。いまは ${esc(PAGE_VERSION)}）。 <button class="primary" data-reload-page>再読み込み</button>`;
+      document.body.appendChild(d);
+    }
+  } catch {}
+}
+document.addEventListener("click", e => { if (e.target.closest?.("[data-reload-page]")) location.reload(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkVersion(); });
+checkVersion();
 
 async function start() {
   if (!conf.token) { $("#login").hidden = false; $("#repoIn").value = conf.repo; return; }
