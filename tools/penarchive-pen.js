@@ -247,6 +247,7 @@ function encodeRaw(batch) {
 
 // ---------- 通信（ブラウザだけ） ----------
 const WATCHDOG_MS = 30000;
+const IOS = typeof navigator !== "undefined" && (/iPad|iPhone|iPod/.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 /** どんな値が投げられても読める文字列にする（ブラウザによっては数値や文字列を投げる） */
 function describeError(e) {
   if (e == null) return "不明なエラー";
@@ -276,9 +277,11 @@ class PenLink {
   async connect(device = null) {
     // M1+（NWP-F55）は名前「Neosmartpen_M1+」だけを広告し、サービスの UUID では見つからない（iPad の Bluefy で確認）。
     // requestDevice は、押した操作の中ですぐ呼ぶこと（runImport の先頭）
-    this.device = device || await this.step("ペンの選択", () => navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: "Neosmartpen" }, { services: [SERVICE_128] }, { services: [SERVICE_16] }],
-      optionalServices: [SERVICE_128, SERVICE_16] }));
+    // iOS の Bluefy では、名前でもサービスでも絞り込むとペンが一覧に出ない（実機で確認）。iOS ではすべての機器を出す
+    const optionalServices = [SERVICE_128, SERVICE_16];
+    this.device = device || await this.step("ペンの選択", () => navigator.bluetooth.requestDevice(IOS
+      ? { acceptAllDevices: true, optionalServices }
+      : { filters: [{ namePrefix: "Neosmartpen" }, { services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices }));
     this.device.addEventListener?.("gattserverdisconnected", () => { this.closed = true; this.emit({ type: "disconnected" }); this.fail(new Error("ペンとの接続が切れました")); });
     this.log(`ペン「${this.device.name || "名前なし"}」につなぎます`);
     const server = await this.step("接続", () => this.device.gatt.connect());
@@ -431,7 +434,7 @@ function view() {
       + `ペンとの通信（Web Bluetooth）に対応したブラウザが要ります。使えるのは、Mac・Windows・Android の Chrome または Edge、iPhone・iPad では Bluefy などの Web Bluetooth 対応ブラウザです。`
       + `iPad・iPhone の Safari や Chrome、Mac の Safari、Firefox では使えません。iPad では、これまでどおりアプリで取り込んでください。</div></div>`;
   }
-  h += `<p class="mute">ペン先を押してペンを起こし、「ペンを選んで取り込む」を押して、一覧から「Neosmartpen」を選びます（登録は要りません）。`
+  h += `<p class="mute">ペン先を押してペンを起こし、「ペンを選んで取り込む」を押して、一覧から「Neosmartpen」を選びます（登録は要りません。${IOS ? "iPad・iPhone では近くの機器がすべて出るので、スクロールして探してください。" : ""}）。`
     + `ペン本体に残っている筆跡を受け取って保存し、接続を切ります。ペン本体のデータは消さず、取り込み済みの筆跡は加えません。`
     + `iPad のアプリがペンにつながっていると一覧に出ません。終わるまでこのページを開いたままにしてください。</p>`;
   if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
