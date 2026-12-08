@@ -14,7 +14,8 @@
   トークンは fine-grained（このリポジトリだけ・Contents: Read and write）。このブラウザの localStorage にだけ保存する。
   編成はこのページで行う（engine.js。iPad のアプリと同じ規則）。保存では、入力（corrections.json・pins.json・settings.json・
   config/digit-templates.json）と、そこから作った manifest・レポートを 1 つのコミットで書く。raw は読むだけ（追記のみの決まり）。
-  PDF・.goodnotes はこのページで作って受け取る（render.js。リポジトリには置かない）。engine.js・render.js を同じフォルダに置く（このサイトでは penarchive-engine.js・penarchive-render.js）。
+  PDF・.goodnotes はこのページで作って受け取る（render.js。リポジトリには置かない）。論文の紙は documents.js・ncode.js・vendor/pdf-lib.min.js。
+  これらのスクリプトを同じフォルダに置く。論文の登録・刷り直しは documents.json と原本をすぐにコミットする。
 -->
 <style>
 /* iPad のアプリ（SwiftUI の標準の見た目）に近づける。読みやすさと押しやすさを優先する。単体でも開けるように中に書く */
@@ -118,6 +119,7 @@ details.more > summary::before { content:"▸ "; } details.more[open] > summary:
     <button data-tab="notes" class="on">ノート</button>
     <button data-tab="pending">要確認<span class="badge" id="pendN"></span></button>
     <button data-tab="send">送付<span class="badge" id="sendN"></span></button>
+    <button data-tab="papers">論文</button>
     <button data-tab="trash">ゴミ箱</button>
   </nav>
   <div class="grow"></div>
@@ -139,6 +141,9 @@ details.more > summary::before { content:"▸ "; } details.more[open] > summary:
 <div id="menu"></div>
 <script src="penarchive-engine.js"></script>
 <script src="penarchive-render.js"></script>
+<script src="penarchive-pdf-lib.min.js"></script>
+<script src="penarchive-ncode.js"></script>
+<script src="penarchive-documents.js"></script>
 <script>
 "use strict";
 // ---------- 設定 ----------
@@ -213,7 +218,7 @@ function appleJSON(v, ind = "") {
 // 編成はブラウザで行う: 入力（raw・corrections.json・pins.json・settings.json・config/digit-templates.json）から
 // engine.js でノートを作り、保存のときに入力と manifest（出力）を 1 つのコミットで書く。iPad のアプリはオフライン時の暫定版。
 const E = window.PenEngine, R = window.PenRender;
-const INPUTS = [["corrections.json", "corr"], ["pins.json", "pins"], ["settings.json", "settings"], ["config/digit-templates.json", "templates"]];
+const INPUTS = [["corrections.json", "corr"], ["pins.json", "pins"], ["settings.json", "settings"], ["config/digit-templates.json", "templates"], ["documents.json", "docs"]];
 const L = {
   head: null, files: new Map(),          // 正規化したパス → { path, sha }
   notes: [], binders: [], legacy: [],
@@ -543,6 +548,7 @@ async function render() {
   if (tab === "corr") return v.innerHTML = viewCorr();
   if (tab === "send") return v.innerHTML = viewSend();
   if (tab === "settings") return v.innerHTML = viewSettings();
+  if (tab === "papers") return v.innerHTML = viewPapers();
   if (tab === "reports") return v.innerHTML = await viewReports();
   if (tab === "trash") return v.innerHTML = viewTrash();
   if (tab === "raw") return v.innerHTML = viewRaw();
@@ -763,6 +769,125 @@ function statusBar() {
   return h;
 }
 
+// ---------- 論文 ----------
+// 論文の PDF にコードを重ねて刷り、紙に書いた線を元の PDF に重ねて受け取る（docs/paper-spec.md）。
+// 登録と刷り直しは documents.json（と documents/<id>/original.pdf）を書き、すぐに 1 つのコミットにする（訂正の保存とは別）。
+const NC = window.PenNcode, DOC = window.PenDocuments;
+async function blobBytes(sha) {
+  const b64 = (await api(repoPath(`/git/blobs/${sha}`))).content.replace(/\s/g, "");
+  const bin = atob(b64), u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+}
+function bytesToB64(u) { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+async function originalOf(doc) {
+  const f = L.files.get(nfc(doc.source));
+  if (!f) throw new Error("原本が見つかりません: " + doc.source);
+  return blobBytes(f.sha);
+}
+// 最新の main に files（[パス, 文字列 | Uint8Array]）を 1 つのコミットで書く。build は最新の documents.json から files を作る関数
+async function commitDocs(build, message) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await loadAll(true);
+    const { files, result } = await build(L.docs);
+    const tree = [];
+    for (const [path, content] of files) {
+      if (typeof content === "string") tree.push({ path, mode: "100644", type: "blob", content });
+      else { const b = await api(repoPath(`/git/blobs`), { method: "POST", body: JSON.stringify({ content: bytesToB64(content), encoding: "base64" }) }); tree.push({ path, mode: "100644", type: "blob", sha: b.sha }); }
+    }
+    const t = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree, tree }) });
+    const c = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message, tree: t.sha, parents: [L.head.sha] }) });
+    try { await api(repoPath(`/git/refs/heads/${BRANCH}`), { method: "PATCH", body: JSON.stringify({ sha: c.sha, force: false }) }); }
+    catch (e) { if ((e.status === 422 || e.status === 409) && attempt < 2) continue; throw e; }
+    await loadAll(); render();
+    return result;
+  }
+}
+const dayStamp = d => { const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: L.res?.timeZone || "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d).map(x => [x.type, x.value])); return p.year + p.month + p.day; };
+let docBusy = "";
+function viewPapers() {
+  const docs = L.docs?.documents || [];
+  const copies = L.res ? DOC.inkCopies(L.docs, L.res.items) : [];
+  const stray = L.res ? DOC.unregisteredInk(L.docs, L.res.items) : 0;
+  let h = `<h2>論文 <span class="mute" style="font-size:13px;font-weight:400">残りのコード ${DOC.remainingCodePages(L.docs)} ページ</span></h2>`;
+  if (docBusy) h += `<p class="mute">${esc(docBusy)}</p>`;
+  if (stray) h += `<p class="warn">どの論文にも当たらない紙の線が ${stray} 画あります</p>`;
+  if (!docs.length) h += `<p class="mute">まだありません</p>`;
+  else {
+    h += `<table><tr><th>題名</th><th>ページ</th><th>写し</th><th>書き込み</th><th></th></tr>`;
+    for (const d of docs) {
+      const mine = copies.filter(c => c.document.id === d.id);
+      const inked = new Set(mine.flatMap(c => c.pages.filter(p => p.lines.length).map(p => p.page.src)));
+      h += `<tr><td>${esc(d.title)}<div class="mute" style="font-size:12px">${esc(fmtTime(new Date(d.created)))}・${d.scale === 1 ? "用紙いっぱい" : Math.round(d.scale * 100) + "%"}</div></td><td>${d.printings.at(-1)?.pages.length ?? 0}</td><td>${d.printings.length}</td>`;
+      h += `<td>${inked.size ? `${[...inked].sort((a, b) => a - b).join(", ")} ページ` : `<span class="mute">なし</span>`}</td><td style="white-space:nowrap">`;
+      h += `<button data-doc-print="${esc(d.id)}">印刷用 PDF</button> `;
+      for (const c of mine) h += `<button data-doc-ink="${esc(d.id)}|${c.printing}" title="${esc(c.fileName)}">書き込み入り${d.printings.length > 1 ? `（写し ${c.printing + 1}）` : ""}</button> <button class="link" data-doc-ink="${esc(d.id)}|${c.printing}|goodnotes">.goodnotes</button> `;
+      h += `<button class="link" data-doc-fresh="${esc(d.id)}" title="新しいコードで別の写しを刷る">白紙から別の写し</button></td></tr>`;
+    }
+    h += `</table>`;
+  }
+  h += `<h3 style="margin-top:22px">論文を登録する</h3><div class="row"><input type="file" id="docFile" accept="application/pdf"></div>`;
+  h += `<div class="row"><label>題名</label><input id="docTitle" size="30"></div>`;
+  h += `<div class="row"><label>大きさ</label><select id="docScale"><option value="1">用紙いっぱい</option><option value="0.85">85%（余白に書き込む）</option></select> <label>マーク</label><select id="docMarks"><option value="">極小（作業用紙と同じ）</option><option value="full">公式と同じ</option></select></div>`;
+  h += `<div class="row"><button class="primary" data-doc-register>登録して印刷用 PDF を作る</button></div>`;
+  h += `<p class="mute">白黒・倍率 100% で印刷します。登録すると、原本と documents.json をすぐに保存します。</p>`;
+  return h;
+}
+async function docAction(label, fn) {
+  if (docBusy) return;
+  docBusy = label + "…"; render();
+  try { await fn(); } catch (e) { toast(e.message, 6000); }
+  finally { docBusy = ""; render(); }
+}
+document.addEventListener("change", e => {
+  if (e.target.id !== "docFile") return;
+  const f = e.target.files?.[0]; if (f && !$("#docTitle").value) $("#docTitle").value = f.name.replace(/\.pdf$/i, "");
+});
+document.addEventListener("click", e => {
+  const t = e.target.closest?.("[data-doc-print], [data-doc-ink], [data-doc-fresh], [data-doc-register], [data-worksheet]"); if (!t) return;
+  const d = t.dataset;
+  if (d.docPrint) return docAction("印刷用 PDF を作っています", async () => {
+    const doc = L.docs.documents.find(x => x.id === d.docPrint);
+    download(`${doc.title}_印刷用.pdf`, await DOC.printPDF(await originalOf(doc), doc.printings.at(-1), doc.marks === "full" ? "full" : "dot2"), "application/pdf");
+  });
+  if (d.docInk) return docAction("書き込み入りの PDF を作っています", async () => {
+    const [id, k, kind] = d.docInk.split("|");
+    const c = DOC.inkCopies(L.docs, L.res.items).find(x => x.document.id === id && x.printing === +k);
+    const orig = await originalOf(c.document);
+    if (kind === "goodnotes") download(c.fileName.replace(/\.pdf$/, ".goodnotes"), await DOC.goodnotesOf(orig, c), "application/octet-stream");
+    else download(c.fileName, await DOC.annotatedPDF(orig, c), "application/pdf");
+  });
+  if (d.docFresh) {
+    const doc = L.docs.documents.find(x => x.id === d.docFresh);
+    if (!confirm(`「${doc.title}」を新しいコードで刷り直します。前の写しの紙はそのまま使えます。`)) return;
+    return docAction("新しい写しを作っています", async () => {
+      const orig = await originalOf(doc);
+      const res = await commitDocs(async file => {
+        const r = await DOC.newPrinting(file, doc.id, orig, E.isoDate(new Date()));
+        return { files: [["documents.json", E.appleJSON(r.file)]], result: r.doc };
+      }, `論文「${doc.title}」の写しを追加（ブラウザ）`);
+      download(`${doc.title}_印刷用_写し${res.printings.length}.pdf`, await DOC.printPDF(orig, res.printings.at(-1), res.marks === "full" ? "full" : "dot2"), "application/pdf");
+    });
+  }
+  if ("docRegister" in d) {
+    const file = $("#docFile").files?.[0], title = $("#docTitle").value.trim();
+    if (!file) return toast("PDF を選んでください"); if (!title) return toast("題名を入れてください");
+    const scale = +$("#docScale").value, marks = $("#docMarks").value || undefined;
+    return docAction("登録しています", async () => {
+      const orig = new Uint8Array(await file.arrayBuffer());
+      const res = await commitDocs(async docs => {
+        const now = new Date();
+        const r = await DOC.registerDocument(docs, orig, { title, scale, marks, now: E.isoDate(now), dayStamp: dayStamp(now) });
+        return { files: [["documents.json", E.appleJSON(r.file)], [r.doc.source, orig]], result: r.doc };
+      }, `論文「${title}」を登録（ブラウザ）`);
+      download(`${title}_印刷用.pdf`, await DOC.printPDF(orig, res.printings[0], res.marks === "full" ? "full" : "dot2"), "application/pdf");
+    });
+  }
+  if ("worksheet" in d) return docAction("作業用紙を作っています", async () => {
+    download("作業用紙.pdf", await NC.worksheetPDF(undefined, undefined, "dot2", NC.zlibDeflate), "application/pdf");
+  });
+});
+
 // ---------- 生データ ----------
 // 生データ（raw/*.json）は読むだけ。追記のみで、消さない・書き換えない（運用の決まり）。
 // 表示データ（ノート・ページ）は、生データに訂正を当ててアプリが作る。直すのは訂正だけ。
@@ -975,7 +1100,7 @@ $("#discard").onclick = () => { clearStaged(); render(); };
 $("#more").onclick = e => {
   e.stopPropagation();
   const m = $("#menu");
-  m.innerHTML = `<button data-tab="corr">訂正の履歴</button><button data-tab="reports">取り込みの記録</button><button data-tab="raw">生データ</button><button data-tab="settings">設定</button><hr>`
+  m.innerHTML = `<button data-tab="corr">訂正の履歴</button><button data-tab="reports">取り込みの記録</button><button data-tab="raw">生データ</button><button data-tab="settings">設定</button><button data-worksheet>作業用紙の PDF</button><hr>`
     + `<button data-reload>再読み込み</button><button class="danger" data-logout>トークンを消す</button>`
     + (L.head ? `<div class="info">最終更新 ${esc(fmtTime(L.head.date))}</div>` : "");
   m.style.display = "block";
