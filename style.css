@@ -706,3 +706,8 @@
         padding-right: 0;
       }
     }
+
+.status-line time {
+  margin-right: .5em;
+  color: #555;
+}
