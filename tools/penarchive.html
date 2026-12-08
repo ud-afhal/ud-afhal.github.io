@@ -1138,15 +1138,16 @@ $("#more").onclick = e => {
   e.stopPropagation();
   const m = $("#menu");
   m.innerHTML = MENU_TABS.map(t => `<button data-tab="${t.id}">${esc(t.label)}</button>`).join("") + `<hr><button data-worksheet>作業用紙の PDF</button><hr>`
-    + `<button data-reload>再読み込み</button><button class="danger" data-logout>トークンを消す</button>`
+    + `<button data-reload>再読み込み</button><button data-token-reveal-key="pa.token">トークンを表示（一時的）</button><button class="danger" data-logout>トークンを消す</button>`
     + (L.head ? `<div class="info">最終更新 ${esc(fmtTime(L.head.date))}</div>` : "");
   m.style.display = "block";
   const r = $("#more").getBoundingClientRect(), w = m.getBoundingClientRect().width;
   m.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px"; m.style.top = (r.bottom + 6) + "px";
 };
 document.addEventListener("click", async e => {
-  const b = e.target.closest?.("#menu [data-reload], #menu [data-logout]"); if (!b) return;
+  const b = e.target.closest?.("#menu [data-reload], #menu [data-logout], #menu [data-token-reveal-key]"); if (!b) return;
   closeMenu();
+  if ("tokenRevealKey" in b.dataset) return; // 表示は token-reveal.js（一時的）
   if ("reload" in b.dataset) { try { await loadAll(); render(); } catch (x) { toast(x.message, 6000); } }
   else if (confirm("トークンを消しますか")) { localStorage.removeItem("pa.token"); location.reload(); }
 });
@@ -1168,5 +1169,6 @@ $("#go").onclick = () => { localStorage.setItem("pa.repo", $("#repoIn").value.tr
 try { window.PenArchivePen?.install({ L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
 start();
 </script>
+<script src="token-reveal.js"></script><!-- 一時的: トークン表示（移行用）。消すときはこの行と token-reveal.js -->
 </body>
 </html>
