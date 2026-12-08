@@ -372,7 +372,7 @@ function viewDrafts() {
   for (const p of rows) {
     h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(p.slice(DRAFT_DIR.length))}</code></button></td>${isText(p) ? metaCells(S.drafts.files.get(p)) : "<td></td><td></td>"}<td class="act">`;
     if (isText(p)) h += `<select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button>`;
-    h += `<button data-draft-replace="${esc(p)}">差し替え</button>`;
+    h += `<button data-draft-replace="${esc(p)}">差し替え</button><button data-draft-rename="${esc(p)}">名前変更</button>`;
     if (isText(p)) h += `<button data-trash="${esc(p)}">ゴミ箱へ</button>`;
     h += `</td></tr>`;
   }
@@ -409,6 +409,31 @@ async function restoreDraft(path) {
   const dest = DRAFT_DIR + trashName(path).name;
   if (S.drafts.files.has(dest) && !confirm(`「${base(dest)}」はすでにあります。上書きしますか`)) return;
   await moveWithin(path, dest, `ゴミ箱から戻す: ${base(dest)}`, "下書きに戻しました");
+}
+// 名前の変更（drafts/ の中で移すだけ。1コミット）。図の名前を変えると、参照している本文は図を見失う
+async function draftRename(path) {
+  if (busy) return;
+  const old = path.slice(DRAFT_DIR.length);
+  let name = prompt("新しい名前", old);
+  if (name === null) return;
+  name = name.trim().normalize("NFC");
+  if (!name || name === old) return;
+  if (/^\.|\/\.|\.\.|^\/|\/$/.test(name)) return toast("この名前は使えません", 4000, true);
+  if (isText(old) !== isText(name) || (!isText(old) && mimeOf(old) !== mimeOf(name))) {
+    if (!confirm("拡張子が変わります。よろしいですか")) return;
+  }
+  const dest = DRAFT_DIR + name;
+  if (S.drafts.files.has(dest)) return toast(`「${name}」はすでにあります`, 5000, true);
+  if (!isText(path)) {
+    const users = [];
+    for (const [p, sha] of S.drafts.files) {
+      if (!p.startsWith(DRAFT_DIR) || !isText(p)) continue;
+      const t = utf8(await blob("drafts", sha));
+      if (t && images(t).some(rel => resolve(p, rel) === path)) users.push(base(p));
+    }
+    if (users.length && !confirm(`次の本文がこの図を参照しています。名前を変えると表示されなくなります:\n${users.join("\n")}\n続けますか`)) return;
+  }
+  await moveWithin(path, dest, `下書きの名前を変更: ${old} → ${name}`, "名前を変えました");
 }
 async function moveWithin(from, to, message, done) {
   busy = true;
@@ -598,6 +623,7 @@ document.addEventListener("click", async ev => {
     if (d.trash) return await trashDraft(d.trash);
     if ("draftAdd" in d) return await draftAdd();
     if (d.draftReplace) return await draftReplace(d.draftReplace);
+    if (d.draftRename) return await draftRename(d.draftRename);
     if (d.restore) return await restoreDraft(d.restore);
     if (d.toSite) { const sel = document.querySelector(`select[data-dest-for="${CSS.escape(d.toSite)}"]`); return await toSite(d.toSite, sel.value); }
   } catch (e) { fail(e.message); }
