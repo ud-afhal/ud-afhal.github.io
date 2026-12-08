@@ -272,9 +272,10 @@ class PenLink {
     try { return await fn(); }
     catch (e) { const err = new Error(`${name}で失敗: ${describeError(e)}`); err.cause = e; err.name = e?.name || "Error"; throw err; }
   }
-  async connect() {
+  async connect(all = false) {
     const bt = navigator.bluetooth, services = [SERVICE_128, SERVICE_16];
-    try { this.device = await bt.requestDevice({ filters: [{ services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices: services }); }
+    if (all) this.device = await this.step("ペンの選択（すべての機器）", () => bt.requestDevice({ acceptAllDevices: true, optionalServices: services }));
+    else try { this.device = await bt.requestDevice({ filters: [{ services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices: services }); }
     catch (e) {
       if (e?.name === "NotFoundError" || e?.name === "SecurityError") throw e;
       // サービスでの絞り込みを受け付けないブラウザ向け: すべての機器から選んでもらう
@@ -437,6 +438,7 @@ function view() {
   h += `<div class="bar" style="margin:10px 0">`;
   const busy = !["idle", "done", "error"].includes(ui.phase);
   h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button>`;
+  if (!busy) h += ` <button data-pen-act="import-all" title="一覧にペンが出ないとき。近くの Bluetooth 機器をすべて出します">一覧に出ないとき: すべての機器から選ぶ</button>`;
   if (busy && ui.link) h += ` <button data-pen-act="stop">中止</button>`;
   if (pend && !busy) h += ` <button data-pen-act="retry">控えの ${pend.strokes.length} 画を保存し直す</button> <button class="danger" data-pen-act="drop">控えを捨てる</button>`;
   h += `</div>`;
@@ -464,12 +466,12 @@ function view() {
   return h;
 }
 
-async function runImport() {
+async function runImport(all = false) {
   ui.error = ""; ui.result = null; ui.progress = null; ui.phase = "connecting"; refresh();
   const link = new PenLink(log); ui.link = link;
   link.onEvent = e => { if (e.type === "disconnected") log("ペンとの接続が切れました"); };
   try {
-    let s = await link.connect();
+    let s = await link.connect(all);
     if (s?.lock) {
       const id = link.device?.id || "pen", saved = pins()[id];
       let triedSaved = false;
@@ -563,6 +565,7 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
   const b = e.target.closest?.("[data-pen-act]"); if (!b || !host) return;
   const a = b.dataset.penAct;
   if (a === "import") runImport();
+  else if (a === "import-all") runImport(true);
   else if (a === "stop") { if (pinReject) { pinReject(new Error("やめました")); pinReject = pinResolve = null; } ui.link?.disconnect(); ui.link?.fail(new Error("中止しました")); }
   else if (a === "pin") {
     const pin = document.getElementById("penPin")?.value.trim() || "";
