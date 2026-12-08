@@ -17,7 +17,9 @@
 "use strict";
 
 // ---------- 通信の定数（Global.swift・CMD.swift） ----------
-const SERVICE_16 = 0x19f1, NOTIFY_16 = 0x2ba1, WRITE_16 = 0x2ba0;
+// 16 bit の UUID も 128 bit の文字列で書く（iOS の Bluefy などは数値の UUID を受け付けないことがある）
+const full16 = h => `0000${h}-0000-1000-8000-00805f9b34fb`;
+const SERVICE_16 = full16("19f1"), NOTIFY_16 = full16("2ba1"), WRITE_16 = full16("2ba0");
 const SERVICE_128 = "4f99f138-9d53-5bfa-9e50-b147491afe68";
 const NOTIFY_128 = "64cd86b1-2256-5aeb-9f04-2caf6c60ae57";
 const WRITE_128 = "8bc8cc7d-88ca-56b0-af9a-9bf514d0d61a";
@@ -245,6 +247,13 @@ function encodeRaw(batch) {
 
 // ---------- 通信（ブラウザだけ） ----------
 const WATCHDOG_MS = 30000;
+/** どんな値が投げられても読める文字列にする（ブラウザによっては数値や文字列を投げる） */
+function describeError(e) {
+  if (e == null) return "不明なエラー";
+  if (typeof e !== "object") return `コード ${String(e)}`;
+  const parts = [e.name && e.name !== "Error" ? e.name : "", e.message || "", e.code != null && !e.message ? `コード ${e.code}` : ""].filter(Boolean);
+  return parts.join(" ") || String(e);
+}
 const inflate = async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
 
 class PenLink {
@@ -257,22 +266,42 @@ class PenLink {
     this.waiters = []; this.onEvent = null; this.closed = false;
   }
   static supported() { return typeof navigator !== "undefined" && !!navigator.bluetooth && typeof navigator.bluetooth.requestDevice === "function"; }
+  /** 失敗した段階が分かるように、各段階を記録して、エラーに段階の名前を付ける */
+  async step(name, fn) {
+    this.log(name + "…");
+    try { return await fn(); }
+    catch (e) { const err = new Error(`${name}で失敗: ${describeError(e)}`); err.cause = e; err.name = e?.name || "Error"; throw err; }
+  }
   async connect() {
-    this.device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices: [SERVICE_128, SERVICE_16] });
-    this.device.addEventListener("gattserverdisconnected", () => { this.closed = true; this.emit({ type: "disconnected" }); this.fail(new Error("ペンとの接続が切れました")); });
-    this.log(`ペン ${this.device.name || ""} につなぎます`);
-    const server = await this.device.gatt.connect();
-    let svc = null, n = null, w = null;
-    try { svc = await server.getPrimaryService(SERVICE_128); n = await svc.getCharacteristic(NOTIFY_128); w = await svc.getCharacteristic(WRITE_128); }
-    catch { svc = await server.getPrimaryService(SERVICE_16); n = await svc.getCharacteristic(NOTIFY_16); w = await svc.getCharacteristic(WRITE_16); }
+    const bt = navigator.bluetooth, services = [SERVICE_128, SERVICE_16];
+    try { this.device = await bt.requestDevice({ filters: [{ services: [SERVICE_128] }, { services: [SERVICE_16] }], optionalServices: services }); }
+    catch (e) {
+      if (e?.name === "NotFoundError" || e?.name === "SecurityError") throw e;
+      // サービスでの絞り込みを受け付けないブラウザ向け: すべての機器から選んでもらう
+      this.log(`ペンの絞り込みができませんでした（${describeError(e)}）。すべての機器から選びます`);
+      this.device = await this.step("ペンの選択", () => bt.requestDevice({ acceptAllDevices: true, optionalServices: services }));
+    }
+    this.device.addEventListener?.("gattserverdisconnected", () => { this.closed = true; this.emit({ type: "disconnected" }); this.fail(new Error("ペンとの接続が切れました")); });
+    this.log(`ペン「${this.device.name || "名前なし"}」につなぎます`);
+    const server = await this.step("接続", () => this.device.gatt.connect());
+    let n = null, w = null;
+    try {
+      const svc = await server.getPrimaryService(SERVICE_128);
+      n = await svc.getCharacteristic(NOTIFY_128); w = await svc.getCharacteristic(WRITE_128);
+    } catch (e) {
+      this.log(`128 bit のサービスがありません（${describeError(e)}）。16 bit のサービスを使います`);
+      const svc = await this.step("サービスの取得", () => server.getPrimaryService(SERVICE_16));
+      n = await this.step("通知の特性の取得", () => svc.getCharacteristic(NOTIFY_16));
+      w = await this.step("書き込みの特性の取得", () => svc.getCharacteristic(WRITE_16));
+    }
     this.notify = n; this.write = w;
     n.addEventListener("characteristicvaluechanged", e => {
       const v = e.target.value, bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
-      for (const p of this.deframer.push(bytes)) this.rq = this.rq.then(() => this.handle(p)).catch(err => this.fail(err));
+      for (const p of this.deframer.push(bytes)) this.rq = this.rq.then(() => this.handle(p)).catch(err => this.fail(new Error("受信の処理で失敗: " + describeError(err))));
     });
-    await n.startNotifications();
+    await this.step("通知の開始", () => n.startNotifications());
     this.send(req.version());
-    const v = await this.wait(p => p[0] === CMD.RES_VERSION_INFO, 15000);
+    const v = await this.step("ペンの情報の読み取り", () => this.wait(p => p[0] === CMD.RES_VERSION_INFO, 15000));
     if (v[1] !== 0) throw new Error("ペンが接続を受け付けませんでした");
     this.version = parseVersion(v.slice(4, 4 + u16(v, 2)));
     this.log(`ペン: ${this.version?.deviceName || "?"}（ファームウェア ${this.version?.firmware || "?"}、プロトコル ${this.version?.protocol || "?"}）`);
@@ -350,7 +379,7 @@ class PenLink {
         const part = data.slice(i, i + 20);
         if (this.write.writeValueWithResponse) await this.write.writeValueWithResponse(part); else await this.write.writeValue(part);
       }
-    }).catch(e => this.fail(e));
+    }).catch(e => this.fail(new Error("ペンへの送信で失敗: " + describeError(e))));
     return this.wq;
   }
   emit(e) { try { this.onEvent?.(e); } catch {} }
@@ -473,7 +502,7 @@ async function runImport() {
   } catch (e) {
     link.disconnect();
     ui.phase = "error";
-    ui.error = e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧にペンが出ないときは、ペンの電源が入っているか、iPad のアプリなどほかの機器につながっていないか、この端末の Bluetooth が入っているかを確かめてください。" : (e?.message || String(e));
+    ui.error = e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧にペンが出ないときは、ペンの電源が入っているか、iPad のアプリなどほかの機器につながっていないか、この端末の Bluetooth が入っているかを確かめてください。" : describeError(e);
     log("中断: " + ui.error);
   } finally { ui.link = null; ui.pinAsk = null; refresh(); }
 }
