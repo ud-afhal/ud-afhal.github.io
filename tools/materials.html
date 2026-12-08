@@ -84,6 +84,14 @@ tr.put td { background:var(--soft); }
 /* ホームページのバナー（操作バーの左端。押すとホームへ） */
 .site-brand { display:block; flex:none; line-height:0; }
 .site-brand img { display:block; height:34px; width:auto; }
+/* 下書きの行のメニュー（右クリック・長押し） */
+#rowMenu { position:fixed; z-index:20; background:#fff; border-radius:12px; box-shadow:0 10px 40px rgba(0,0,0,.25); min-width:200px; padding:5px; }
+#rowMenu[hidden] { display:none; }
+#rowMenu button { display:block; width:100%; text-align:left; background:none; color:#1c1c1e; font-weight:400; border:none; border-radius:7px; padding:8px 14px; min-height:36px; }
+#rowMenu button:hover { background:#ececf1; filter:none; }
+#rowMenu button[data-trash] { color:#d70015; }
+@media (prefers-color-scheme: dark) { #rowMenu { background:#1c1c1e; } #rowMenu button { color:#f2f2f7; } #rowMenu button:hover { background:#2c2c2e; } }
+tr[data-row-menu] { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
 </style>
 <script>
 // アプリ風の見た目（2026-12-08 に決定）
@@ -166,6 +174,7 @@ html.app #msg { border-radius:12px; padding:10px 18px; box-shadow:0 6px 20px rgb
 </div>
 <input id="fileIn" type="file" hidden>
 <div id="msg"></div>
+<div id="rowMenu" hidden></div>
 <script src="/materials/mystyle.js"></script>
 <script>
 "use strict";
@@ -366,13 +375,12 @@ function viewDrafts() {
   if (!rows.length) return h + `<p class="mute">ありません</p>`;
   h += `<table><tr><th>ファイル</th><th>表題</th><th>日付</th><th></th></tr>`;
   for (const p of rows) {
-    h += `<tr><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(p.slice(DRAFT_DIR.length))}</code></button></td>${isText(p) ? metaCells(S.drafts.files.get(p)) : "<td></td><td></td>"}<td class="act">`;
+    h += `<tr data-row-menu="${esc(p)}"><td><button class="link" data-view="drafts|${esc(p)}"><code>${esc(p.slice(DRAFT_DIR.length))}</code></button></td>${isText(p) ? metaCells(S.drafts.files.get(p)) : "<td></td><td></td>"}<td class="act">`;
     if (isText(p)) h += `<select data-dest-for="${esc(p)}">${destOptions()}</select><button data-to-site="${esc(p)}">公開へ</button>`;
-    h += `<button data-draft-rename="${esc(p)}">名前変更</button>`;
-    if (isText(p)) h += `<button data-trash="${esc(p)}">ゴミ箱へ</button>`;
+    // 名前変更・ゴミ箱へは、右クリック・長押しのメニューから
     h += `</td></tr>`;
   }
-  return h + `</table>`;
+  return h + `</table><p class="mute" style="font-size:13px">名前変更・ゴミ箱へは、行を右クリックまたは長押し</p>`;
 }
 function viewTrash() {
   if (!ready("drafts")) return `<p class="mute">下書きのリポジトリが設定されていません。</p>`;
@@ -648,6 +656,26 @@ $("#go").onclick = () => {
   $("#loginErr").textContent = ""; start();
 };
 $("#forget").onclick = () => { if (confirm("このブラウザーから2つのトークンを消しますか")) { for (const n of Object.keys(REPOS)) localStorage.removeItem(REPOS[n].key + ".token"); showLogin(""); } };
+// 下書きの行のメニュー: 右クリック・長押し（500ms）で開く。項目は上のクリックの処理がそのまま受ける
+function openRowMenu(p, x, y) {
+  const m = $("#rowMenu");
+  m.innerHTML = `<button data-draft-rename="${esc(p)}">名前変更</button>` + (isText(p) ? `<button data-trash="${esc(p)}">ゴミ箱へ</button>` : "");
+  m.hidden = false;
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px"; m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
+}
+const closeRowMenu = () => { $("#rowMenu").hidden = true; };
+document.addEventListener("contextmenu", e => { const tr = e.target.closest?.("tr[data-row-menu]"); if (!tr) return; e.preventDefault(); openRowMenu(tr.dataset.rowMenu, e.clientX, e.clientY); });
+let rowPress = null;
+document.addEventListener("pointerdown", e => {
+  if (!e.target.closest?.("#rowMenu")) closeRowMenu();
+  const tr = e.target.closest?.("tr[data-row-menu]"); if (!tr || e.pointerType === "mouse" || e.target.closest("select")) return;
+  rowPress = setTimeout(() => { rowPress = "fired"; openRowMenu(tr.dataset.rowMenu, e.clientX, e.clientY); }, 500);
+});
+["pointerup", "pointercancel", "pointermove"].forEach(t => document.addEventListener(t, e => { if (rowPress && rowPress !== "fired" && (t !== "pointermove" || Math.abs(e.movementX) + Math.abs(e.movementY) > 6)) { clearTimeout(rowPress); rowPress = null; } }));
+document.addEventListener("click", e => { if (rowPress === "fired") { rowPress = null; if (!e.target.closest("#rowMenu")) { e.stopPropagation(); e.preventDefault(); } } }, true);
+$("#rowMenu").addEventListener("click", () => setTimeout(closeRowMenu));
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeRowMenu(); });
 start();
 </script>
 </body>
