@@ -142,6 +142,7 @@ h2 button.more-btn { vertical-align:middle; margin-left:4px; }
 <script src="penarchive-pdf-lib.min.js"></script>
 <script src="penarchive-ncode.js"></script>
 <script src="penarchive-documents.js"></script>
+<script src="penarchive-pen.js"></script>
 <script>
 "use strict";
 // ---------- 設定 ----------
@@ -221,6 +222,7 @@ const TABS = [
   { id: "pending", label: "要確認", badge: () => allPending().filter(q => !pendingDone(q)).length },
   { id: "send", label: "送付", badge: () => pendingSends().length },
   { id: "papers", label: "論文" },
+  { id: "pen", label: "ペン", when: () => !!window.PenArchivePen?.supported },
 ];
 // 「…」のメニューから開く画面（あまり使わないもの）
 const MENU_TABS = [
@@ -578,6 +580,7 @@ async function render() {
   if (tab === "send") return v.innerHTML = viewSend();
   if (tab === "settings") return v.innerHTML = viewSettings();
   if (tab === "papers") return v.innerHTML = viewPapers();
+  if (tab === "pen" && window.PenArchivePen) return window.PenArchivePen.render(v);
   if (tab === "reports") return v.innerHTML = await viewReports();
   if (tab === "trash") return v.innerHTML = viewTrash();
   if (tab === "raw") return v.innerHTML = viewRaw();
@@ -1159,6 +1162,8 @@ async function start() {
   catch (e) { $("#login").hidden = false; $("#app").hidden = true; $("#repoIn").value = conf.repo; $("#loginErr").textContent = e.status === 401 ? "トークンが無効です" : e.status === 404 ? "リポジトリが見つかりません" : e.message; }
 }
 $("#go").onclick = () => { localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t); $("#loginErr").textContent = ""; start(); };
+// ペンから取り込む（penarchive-pen.js。Web Bluetooth のあるブラウザだけ。失敗してもほかの機能には響かない）
+try { window.PenArchivePen?.install({ L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
 start();
 </script>
 </body>
