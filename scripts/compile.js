@@ -453,7 +453,32 @@ function buildSitemap(allItems) {
   console.log(`sitemap.xml を生成しました（${entries.length}件）。`);
 }
 
+// PenArchive のページに版を付ける（_site の中だけ）。
+//   - <meta name="pa-version"> を「コミットの短い ID・公開日時（日本時間）」にする
+//   - 同じフォルダの .js の読み込みに ?v=コミット を付け、古い .js がキャッシュから使われないようにする
+//   - 公開中の版を penarchive-version.json に書く（ページが新しい版の有無を確かめる）
+function stampPenArchiveVersion() {
+  const file = path.join(OUTPUT, "tools", "penarchive.html");
+  if (!fs.existsSync(file)) return;
+  let sha = process.env.GITHUB_SHA || "";
+  if (!sha) {
+    try { sha = require("node:child_process").execSync("git rev-parse HEAD", { cwd: ROOT }).toString().trim(); } catch { sha = "local"; }
+  }
+  const short = sha.slice(0, 7);
+  const jst = new Date(Date.now() + 9 * 3600 * 1000).toISOString();
+  const version = `${short} · ${jst.slice(0, 10)} ${jst.slice(11, 16)}`;
+  let html = readUtf8(file);
+  const before = html;
+  html = html.replace(/<meta name="pa-version" content="[^"]*">/, `<meta name="pa-version" content="${version}">`);
+  html = html.replace(/<script src="([\w.-]+\.js)"><\/script>/g, (m, src) => `<script src="${src}?v=${short}"></script>`);
+  if (html === before) throw new Error("tools/penarchive.html に版を付けられませんでした");
+  fs.writeFileSync(file, html, "utf8");
+  fs.writeFileSync(path.join(OUTPUT, "tools", "penarchive-version.json"), JSON.stringify({ version }) + "\n", "utf8");
+  console.log(`PenArchive の版: ${version}`);
+}
+
 copyStaticFiles();
+stampPenArchiveVersion();
 const items = buildMaterialsList();
 const failed = compileSources();
 optimizeRootPages(items);
