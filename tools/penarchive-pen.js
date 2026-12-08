@@ -268,8 +268,7 @@ class PenLink {
   static supported() { return typeof navigator !== "undefined" && !!navigator.bluetooth && typeof navigator.bluetooth.requestDevice === "function"; }
   /** 失敗した段階が分かるように、各段階を記録して、エラーに段階の名前を付ける */
   async step(name, fn) {
-    this.log(name + "…");
-    try { return await fn(); }
+    try { const p = fn(); this.log(name + "…"); return await p; }
     catch (e) { const err = new Error(`${name}で失敗: ${describeError(e)}`); err.cause = e; err.name = e?.name || "Error"; throw err; }
   }
   async connect(all = false) {
@@ -466,12 +465,18 @@ function view() {
   return h;
 }
 
+let running = false;
 async function runImport(all = false) {
-  ui.error = ""; ui.result = null; ui.progress = null; ui.phase = "connecting"; refresh();
+  if (running) return;   // 連打で選択画面を何度も開かない
+  running = true;
   const link = new PenLink(log); ui.link = link;
   link.onEvent = e => { if (e.type === "disconnected") log("ペンとの接続が切れました"); };
+  // ブラウザの選択画面は、押した操作の中ですぐ呼ばないと開かない・すぐ閉じることがある（iOS の Bluefy など）。
+  // 画面の書き換えより先に、ペンの選択を始める
+  const connecting = link.connect(all);
+  ui.error = ""; ui.result = null; ui.progress = null; ui.phase = "connecting"; refresh();
   try {
-    let s = await link.connect(all);
+    let s = await connecting;
     if (s?.lock) {
       const id = link.device?.id || "pen", saved = pins()[id];
       let triedSaved = false;
@@ -506,7 +511,7 @@ async function runImport(all = false) {
     ui.phase = "error";
     ui.error = e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧にペンが出ないときは、ペンの電源が入っているか、iPad のアプリなどほかの機器につながっていないか、この端末の Bluetooth が入っているかを確かめてください。" : describeError(e);
     log("中断: " + ui.error);
-  } finally { ui.link = null; ui.pinAsk = null; refresh(); }
+  } finally { running = false; ui.link = null; ui.pinAsk = null; refresh(); }
 }
 let pinResolve = null, pinReject = null;
 function askPin(remaining) {
