@@ -53,6 +53,12 @@ h2 button.link { font-size:14px; font-weight:400; }
 .card { border:1px solid var(--line); border-radius:2px; padding:6px; cursor:pointer; background:var(--soft); }
 .card:hover { border-color:var(--fg); }
 .card.excluded { opacity:.4; }
+.card.picked { outline:3px solid var(--fg); }
+.card.drop { border-color:var(--fg); border-right-width:5px; }
+.tag { font-size:11px; border:1px solid var(--line); border-radius:2px; padding:0 4px; margin-left:4px; color:var(--mute); }
+input[type=range] { width:100%; }
+.keys { display:flex; flex-wrap:wrap; gap:3px; margin:4px 0; }
+.keys button { padding:2px 7px; min-width:28px; }
 .card .cap { display:flex; justify-content:space-between; font-size:13px; margin-top:4px; }
 svg.page { width:100%; height:auto; display:block; background:#fff; border:1px solid #ddd; }
 .detail { display:flex; gap:20px; align-items:flex-start; }
@@ -180,8 +186,10 @@ const L = {
   reports: [],
   strokes: null,                          // Stroke ID → { x, y, f }
 };
-const staged = { add: [], del: new Set() };   // 保存していない訂正（追加と、既存の項目の削除）
+const staged = { add: [], del: new Set(), edit: new Map() };   // 保存していない訂正（追加・既存の項目の削除・既存の項目の書き換え）
 let tab = "notes", sel = { note: null, page: null };
+let picking = false; const picked = new Set();   // まとめて操作するページ
+let cut = 0;                                      // ページの画面の位置（何画目から）
 // ゴミ箱 = exclude の訂正があるページ・ノート。表示データからは隠すが、生データは残り、訂正を消せば戻る
 const vis = x => !x.excluded;
 
@@ -197,23 +205,15 @@ async function loadAll() {
   // ノート（<バインダ>/<ノート>/manifest.json）。2 段のものは v2.0 までの古い形（アプリはもう作らない）
   const mf = [...L.files.entries()].filter(([p]) => p.endsWith("/manifest.json") && !/^(raw|config|reports|cache|conflicts|documents)\//.test(p));
   const ms = await Promise.all(mf.map(async ([p, f]) => ({ p, m: await blobJSON(f.sha) })));
-  L.notes = []; L.legacy = [];
+  L.base = []; L.legacy = [];
   for (const { p, m } of ms) {
     const depth = p.split("/").length;
-    if (depth === 3 && m.binder) L.notes.push({ ...m, path: p, pages: m.pages || [] });
+    if (depth === 3 && m.binder) L.base.push({ ...m, path: p, pages: m.pages || [] });
     else L.legacy.push({ path: p, title: m.title, version: m.version });
   }
-  const order = b => b.kind === "lettered" ? 0 : b.kind === "plain" ? 1 : 2;
-  const bm = new Map();
-  for (const n of L.notes) {
-    if (!bm.has(n.binder)) bm.set(n.binder, { id: n.binder, title: n.binderTitle, symbol: n.symbol, kind: n.kind, notes: [] });
-    bm.get(n.binder).notes.push(n);
-  }
-  L.binders = [...bm.values()].sort((a, b) => order(a) - order(b) || (SYMBOLS.indexOf(a.symbol) - SYMBOLS.indexOf(b.symbol)) || a.id.localeCompare(b.id));
-  for (const b of L.binders) b.notes.sort((a, b2) => String(a.opened).localeCompare(String(b2.opened)));
-
   await loadCorrections();
-  applyPending();
+  L.waiting = /（ブラウザ）/.test(L.head.message);
+  derive();
   L.reports = [...L.files.entries()].filter(([p]) => /^reports\/[^/]+\.json$/.test(p)).map(([p, f]) => ({ p, sha: f.sha, id: p.slice(8, -5) }))
     .sort((a, b) => b.id.localeCompare(a.id));
   L.strokes = null;
@@ -221,23 +221,85 @@ async function loadAll() {
   $("#head").title = L.head.message;
 }
 
-// manifest はアプリが iPad で作り直すまで古い。ゴミ箱（exclude）と名前の訂正は、corrections.json から直接決める
-// （移動・並べ替え・番号・向きは iPad の同期のあとに反映される）
-function applyPending() {
-  const items = L.corr.items;
-  for (const n of L.notes) {
+// 表示データ = manifest（iPad のアプリが作った編成）に、まだ反映されていない訂正を当てたもの。
+// manifest は iPad で同期して作り直すまで古いので、訂正（保存済み・未保存）をここで先に当てて見せる。
+// 当てるのは見た目に直結するもの（名前・ゴミ箱・向き・番号・分ける・つなぐ・移動・並べ替え）。
+// 宣言の追加（閉じる・新しいノート・バインダの付け替え）は編成をやり直さないと決まらないので、同期のあとに反映される。
+function effectiveItems() {
+  const items = L.corr.items.map((c, i) => staged.edit.get(i) || c).filter((c, i) => !staged.del.has(i));
+  return items.concat(staged.add);
+}
+const keysOf = p => { const k = new Set(p.strokes || []); k.add(p.created); return k; };
+function locate(notes, key) {
+  for (const n of notes) { const i = n.pages.findIndex(p => keysOf(p).has(key)); if (i >= 0) return { n, i, p: n.pages[i] }; }
+  return null;
+}
+function derive() {
+  const items = effectiveItems();
+  const notes = L.base.map(n => ({ ...n, pages: n.pages.map(p => ({ ...p, strokes: [...(p.strokes || [])] })) }));
+  const mark = p => { p.preview = true; };
+  for (const n of notes) {
     n.excluded = false;
     for (const c of items) {
       if (c.note === n.id && !c.pageOf && c.exclude === true) n.excluded = true;
       if (c.note === n.id && !c.pageOf && c.title) n.title = c.title;
     }
-    for (const p of n.pages) {
-      const ks = new Set(p.strokes || []); ks.add(p.created);
-      p.excluded = items.some(c => c.pageOf && c.exclude === true && ks.has(c.pageOf));
+  }
+  for (const c of items) {
+    // 分ける: その Stroke から新しいページ（すでにページの先頭なら何もしない）
+    if (c.split === true && c.before) {
+      const x = locate(notes, c.before); if (!x) continue;
+      const k = x.p.strokes.indexOf(c.before); if (k <= 0) continue;
+      const rest = x.p.strokes.splice(k);
+      const np = { id: "p-" + c.before, created: c.before, reason: "manual", strokes: rest, orientation: x.p.orientation, paper: x.p.paper };
+      if (x.p.addedFrom && rest[0] >= x.p.addedFrom) { np.addedFrom = x.p.addedFrom; }
+      mark(np); mark(x.p); x.n.pages.splice(x.i + 1, 0, np);
+    }
+    // つなぐ: チェック・番号の宣言を読み直して「なし」にした位置のページを、前のページへつなぐ
+    if (c.command && c.read === "none") {
+      for (const n of notes) {
+        const i = n.pages.findIndex(p => p.created === c.command);
+        if (i > 0) { const prev = n.pages[i - 1]; prev.strokes.push(...n.pages[i].strokes); n.pages.splice(i, 1); mark(prev); }
+      }
     }
   }
-  for (const b of L.binders) for (const c of items) if (c.binder === b.id && c.title) b.title = c.title;
-  L.waiting = /（ブラウザ）/.test(L.head.message);
+  for (const n of notes) for (const p of n.pages) {
+    const ks = keysOf(p);
+    p.excluded = false;
+    for (const c of items) {
+      if (!c.pageOf || !ks.has(c.pageOf)) continue;
+      if (c.exclude === true) p.excluded = true;
+      if (c.orientation != null && p.orientation !== c.orientation) { p.orientation = c.orientation; p.orientationBy = "corrected"; mark(p); }
+      if (c.number && p.number !== c.number) { p.number = c.number; mark(p); }
+    }
+  }
+  for (const c of items) {
+    if (!c.pageOf) continue;
+    // 移動: 別のノートの末尾へ（すでにそのノートにあれば済んでいる）
+    if (c.note) {
+      const x = locate(notes, c.pageOf), to = notes.find(n => n.id === c.note);
+      if (x && to && x.n !== to) { x.n.pages.splice(x.i, 1); to.pages.push(x.p); mark(x.p); }
+    }
+    // 並べ替え: 同じノートの中で、指定したページの後ろへ
+    if (c.after) {
+      const x = locate(notes, c.pageOf), y = locate(notes, c.after);
+      if (x && y && x.n === y.n && x.p !== y.p && y.i + 1 !== x.i) {
+        x.n.pages.splice(x.i, 1); const j = x.n.pages.indexOf(y.p); x.n.pages.splice(j + 1, 0, x.p); mark(x.p);
+      }
+    }
+  }
+  L.notes = notes;
+  const order = b => b.kind === "lettered" ? 0 : b.kind === "plain" ? 1 : 2;
+  const bm = new Map();
+  for (const n of notes) {
+    if (!bm.has(n.binder)) bm.set(n.binder, { id: n.binder, title: n.binderTitle, symbol: n.symbol, kind: n.kind, notes: [] });
+    bm.get(n.binder).notes.push(n);
+  }
+  L.binders = [...bm.values()].sort((a, b) => order(a) - order(b) || (SYMBOLS.indexOf(a.symbol) - SYMBOLS.indexOf(b.symbol)) || a.id.localeCompare(b.id));
+  for (const b of L.binders) {
+    b.notes.sort((a, b2) => String(a.opened).localeCompare(String(b2.opened)));
+    for (const c of items) if (c.binder === b.id && c.title) b.title = c.title;
+  }
 }
 
 async function loadCorrections() {
@@ -268,7 +330,7 @@ async function loadStrokes() {
 function rotate(x, y, rot, w, h) {
   switch (rot) { case 90: return [y, w - x]; case 180: return [w - x, h - y]; case 270: return [h - y, x]; default: return [x, y]; }
 }
-function pageSVG(page, strokes, rot = page.orientation || 0) {
+function pageSVG(page, strokes, rot = page.orientation || 0, from = 0) {
   const [pw, ph] = FMT.mm; const ww = rot % 180 ? ph : pw, wh = rot % 180 ? pw : ph;
   const tp = (cx, cy) => rotate(cx * FMT.cell, cy * FMT.cell, rot, pw, ph);
   const tr = (x, y) => tp(x / 100, y / 100);   // raw の座標はセルの 1/100（Core/RawStore.swift）
@@ -276,27 +338,29 @@ function pageSVG(page, strokes, rot = page.orientation || 0) {
   let s = `<svg class="page" viewBox="0 0 ${ww.toFixed(1)} ${wh.toFixed(1)}" xmlns="http://www.w3.org/2000/svg">`;
   s += `<rect x="${Math.min(a[0], b[0]).toFixed(1)}" y="${Math.min(a[1], b[1]).toFixed(1)}" width="${Math.abs(a[0]-b[0]).toFixed(1)}" height="${Math.abs(a[1]-b[1]).toFixed(1)}" fill="none" stroke="#bbb" stroke-width="0.3" stroke-dasharray="1 1"/>`;
   s += `<g fill="none" stroke-linecap="round" stroke-linejoin="round">`;
-  for (const id of page.strokes || []) {
-    const st = strokes?.get(id); if (!st || !st.x?.length) continue;
+  (page.strokes || []).forEach((id, k) => {
+    const st = strokes?.get(id); if (!st || !st.x?.length) return;
     const avg = st.f?.length ? st.f.reduce((p, c) => p + c, 0) / st.f.length / 1000 : 0.5;
     const w = 0.25 + 0.35 * Math.min(1, Math.max(0, avg));
     const blue = page.addedFrom && id >= page.addedFrom;
     const pts = st.x.map((x, i) => tr(x, st.y[i]).map(v => v.toFixed(2)).join(",")).join(" ");
-    s += `<polyline points="${pts}" stroke="${blue ? "#1f4fbf" : "#111"}" stroke-width="${w.toFixed(2)}"/>`;
-  }
+    const color = from > 0 && k >= from ? "#d9480f" : blue ? "#1f4fbf" : "#111";
+    s += `<polyline points="${pts}" stroke="${color}" stroke-width="${w.toFixed(2)}"/>`;
+  });
   return s + `</g></svg>`;
 }
 // レポート・要確認の縮小図（0–1 に正規化した折れ線の配列）
-function prevSVG(preview) {
+function prevSVG(preview, big) {
   if (!preview?.length) return "";
   const lines = preview.map(l => `<polyline points="${l.map(p => `${(p[0]*96+2).toFixed(1)},${(p[1]*56+2).toFixed(1)}`).join(" ")}"/>`).join("");
-  return `<svg class="prev" viewBox="0 0 100 60"><g fill="none" stroke="#111" stroke-width="1.2" stroke-linecap="round">${lines}</g></svg>`;
+  return `<svg class="prev" viewBox="0 0 100 60"${big ? ` style="width:180px;height:112px"` : ""}><g fill="none" stroke="#111" stroke-width="1.2" stroke-linecap="round">${lines}</g></svg>`;
 }
 
 // ---------- 訂正 ----------
 function stage(item) { staged.add.push(item); renderStaged(); render(); }
+const stagedCount = () => staged.add.length + staged.del.size + staged.edit.size;
 function renderStaged() {
-  const n = staged.add.length + staged.del.size;
+  const n = stagedCount();
   $("#staged").classList.toggle("on", n > 0);
   $("#stagedN").textContent = `未保存 ${n}`;
 }
@@ -317,15 +381,16 @@ function describe(c) {
   if (c.note && c.exclude) return `ノート「${nt(c.note)}」を外す`;
   if (c.binder && c.title) return `バインダ名「${bd(c.binder)}」→「${c.title}」`;
   if (c.ok) return `確認済み: ${c.ok}`;
+  if (c.command && c.read === "none") return `宣言を取り消す（${fmtTime(keyTime(c.command))}）`;
   if (c.command) return `読み直し: ${c.read}`;
-  if (c.newBinder) return `${c.symbol} を新しいバインダに（${c.time || c.before}）`;
-  if (c.write) return `${c.write} と書いたことにする`;
-  if (c.split) return "ここから新しい紙";
+  if (c.newBinder) return `${c.symbol} を新しいバインダに（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))} 以降）`;
+  if (c.write) return `${c.write === "close" ? "ノートを閉じる" : c.write === "check" ? "チェック" : c.write}（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))}）`;
+  if (c.split) { const x = findPage(c.before); return x ? `${x.note.title} の ${x.idx + 1} 枚目の途中から新しいページ` : "ここから新しいページ"; }
   if (c.join) return "ここで紙を分けない";
   return "";
 }
 async function save() {
-  if (!staged.add.length && !staged.del.size) return;
+  if (!stagedCount()) return;
   $("#save").disabled = true;
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -335,14 +400,17 @@ async function save() {
       file.items = file.items || [];
       // 削除は、読み込んだときの内容と同じ項目を探して消す（位置がずれていても正しいものを消す）
       const delKeys = [...staged.del].map(i => JSON.stringify(sortKeys(L.corr.items[i])));
+      // 書き換え（メモ）は、その項目の位置のまま置き換える
+      for (const [i, c] of staged.edit) { if (staged.del.has(i)) continue; const k = JSON.stringify(sortKeys(L.corr.items[i]));
+        const j = file.items.findIndex(x => JSON.stringify(sortKeys(x)) === k); if (j >= 0) file.items[j] = c; }
       for (const k of delKeys) { const j = file.items.findIndex(x => JSON.stringify(sortKeys(x)) === k); if (j >= 0) file.items.splice(j, 1); }
       file.items.push(...staged.add);
-      const n = staged.add.length + staged.del.size;
+      const n = stagedCount();
       const body = { message: `訂正 ${n} 件（ブラウザ）`, content: textToB64(appleJSON(file)), branch: BRANCH };
       if (cur) body.sha = cur.sha;
       try { await api(repoPath(`/contents/corrections.json`), { method: "PUT", body: JSON.stringify(body) }); }
       catch (e) { if ((e.status === 409 || e.status === 422) && attempt === 0) continue; throw e; }
-      staged.add = []; staged.del.clear(); renderStaged();
+      staged.add = []; staged.del.clear(); staged.edit.clear(); renderStaged();
       toast("保存しました。iPad で同期すると反映されます");
       await loadAll(); render();
       return;
@@ -353,16 +421,15 @@ async function save() {
 function sortKeys(o) { if (!o || typeof o !== "object") return o; const r = {}; for (const k of Object.keys(o).sort()) r[k] = sortKeys(o[k]); return r; }
 
 // ---------- 画面 ----------
-function findPage(firstStroke) {
-  for (const n of L.notes) { const i = n.pages.findIndex(p => p.strokes?.[0] === firstStroke || p.created === firstStroke); if (i >= 0) return { note: n, page: n.pages[i], idx: i }; }
-  return null;
+function findPage(key) {
+  const x = locate(L.notes, key); return x ? { note: x.n, page: x.p, idx: x.i } : null;
 }
 function renderTree() {
   const pend = n => (n.pending || []).length;
   let h = "";
   for (const b of L.binders) {
     if (!b.notes.some(vis)) continue;
-    h += `<div class="binder"><span>${esc(b.title)}</span>${b.kind === "lettered" ? `<button class="link" data-rename-binder="${esc(b.id)}">名前</button>` : ""}</div>`;
+    h += `<div class="binder"><span>${esc(b.title)}</span>${b.kind === "lettered" ? `<span><button class="link" data-rename-binder="${esc(b.id)}">名前</button> <button class="link" data-rebind="${esc(b.symbol)}" title="この時刻より後の ${esc(b.symbol)} を新しいバインダにする">付け替え</button></span>` : ""}</div>`;
     for (const n of b.notes.filter(vis)) {
       const cnt = n.pages.filter(p => !p.excluded).length;
       h += `<div class="note ${sel.note === n.id ? "on" : ""}" data-note="${esc(n.id)}"><span>${esc(n.title)}</span><span class="mute">${pend(n) ? `<span class="warn">●</span> ` : ""}${cnt}</span></div>`;
@@ -373,6 +440,7 @@ function renderTree() {
 }
 
 async function render() {
+  derive();
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   renderTree();
   const v = $("#view");
@@ -393,10 +461,16 @@ function viewNote(n) {
   let h = `<h2>${esc(n.title)}<button class="link" data-rename-note="${esc(n.id)}">名前</button>${n.excluded ? `<span class="mute" style="font-size:14px;font-weight:400">ゴミ箱</span><button class="link" data-restore-note="${esc(n.id)}">戻す</button>` : `<button class="link" data-exclude-note="${esc(n.id)}">ゴミ箱へ</button>`}</h2>`;
   h += `<div class="mute">${esc(b?.title || "")} · ${n.pages.length} 枚 · ${fmtTime(keyTime(n.opened))}${n.closed ? ` – ${fmtTime(keyTime(n.closed))}` : ""}</div>`;
   if (n.pending?.length) h += `<p class="warn">要確認 ${n.pending.length} 件</p>`;
-  h += `<div class="grid" style="margin-top:14px">`;
+  const others = L.notes.filter(x => x.id !== n.id && !x.excluded);
+  h += `<div class="bar"><button data-pick>${picking ? "選択をやめる" : "選択"}</button>`;
+  if (picking) h += `<span>${picked.size} 枚</span><button data-bulk="trash" ${picked.size ? "" : "disabled"}>ゴミ箱へ</button>
+    <select id="bulkTo">${others.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select><button data-bulk="move" ${picked.size ? "" : "disabled"}>移す</button>
+    <select id="bulkRot">${[0, 90, 180, 270].map(r => `<option value="${r}">${r}°</option>`).join("")}</select><button data-bulk="rot" ${picked.size ? "" : "disabled"}>向きをそろえる</button>`;
+  else h += `<span class="mute" style="font-size:13px">ドラッグで並べ替え（落とした先のページの後ろへ）</span>`;
+  h += `</div><div class="grid">`;
   n.pages.forEach((p, i) => {
     if (!vis(p)) return;
-    h += `<div class="card ${p.excluded ? "excluded" : ""}" data-page="${esc(p.id)}">${pageSVG(p, L.strokes)}<div class="cap"><span>${i + 1}${p.number ? ` · p.${esc(p.number)}` : ""}</span><span class="mute">${fmtTime(keyTime(p.created))}</span></div></div>`;
+    h += `<div class="card ${picked.has(p.id) ? "picked" : ""}" draggable="${!picking}" data-page="${esc(p.id)}">${pageSVG(p, L.strokes)}<div class="cap"><span>${i + 1}${p.number ? ` · p.${esc(p.number)}` : ""}${p.preview ? `<span class="tag">未同期</span>` : ""}</span><span class="mute">${fmtTime(keyTime(p.created))}</span></div></div>`;
   });
   return h + `</div>`;
 }
@@ -410,16 +484,51 @@ function viewPage(n) {
   const others = n.pages.filter(x => x.id !== p.id);
   const pinned = p.orientationBy === "pinned" || p.frozen || p.sent;
   let h = `<div class="bar"><button data-back>← ${esc(n.title)}</button><button data-step="-1" ${si > 0 ? "" : "disabled"}>‹</button><span>${si + 1} / ${shown.length}</span><button data-step="1" ${si < shown.length - 1 ? "" : "disabled"}>›</button></div>`;
-  h += `<div class="detail"><div class="big">${pageSVG(p, L.strokes)}</div><div class="side">`;
-  h += `<div class="row"><label>作成</label>${fmtTime(keyTime(p.created))}${pinned ? ` <span class="mute">（送付済み）</span>` : ""}</div>`;
+  const nS = p.strokes?.length || 0; cut = Math.min(cut, Math.max(0, nS - 1));
+  h += `<div class="detail"><div class="big"><div id="bigSvg">${pageSVG(p, L.strokes, undefined, cut)}</div>`;
+  h += `<input type="range" id="cut" min="0" max="${Math.max(0, nS - 1)}" value="${cut}"><div class="bar" style="margin-top:4px"><span id="cutAt" class="mute" style="font-size:13px">${cutLabel(p)}</span></div>`;
+  h += `<div class="bar"><button data-act="split" data-pid="${esc(p.id)}" ${cut > 0 ? "" : "disabled"}>ここから新しいページ</button>`;
+  h += `<select id="declV">${declOptions()}</select><input id="declIn" size="5" placeholder="Γ3"><button data-act="declare" data-pid="${esc(p.id)}">ここに宣言を足す</button></div>`;
+  const join = joinAction(n, i);
+  if (join) h += `<div class="bar"><button data-act="join" data-pid="${esc(p.id)}">前のページとつなぐ</button><span class="mute" style="font-size:13px">${esc(join.label)}</span></div>`;
+  h += `</div><div class="side">`;
+  h += `<div class="row"><label>作成</label>${fmtTime(keyTime(p.created))}${pinned ? ` <span class="mute">（送付済み）</span>` : ""}${p.preview ? `<span class="tag">未同期</span>` : ""}</div>`;
   h += `<div class="row"><label>ページ番号</label><input id="pNum" size="5" value="${esc(p.number || "")}"> <button data-act="number" data-key="${esc(key)}">設定</button></div>`;
-  h += `<div class="row"><label>向き（${esc(p.orientationBy || "auto")}）</label>${[0, 90, 180, 270].map(r => `<button data-act="orient" data-key="${esc(key)}" data-v="${r}" ${r === (p.orientation || 0) ? `class="primary"` : ""}>${r}°</button>`).join(" ")}</div>`;
+  const o = p.orientation || 0;
+  h += `<div class="row"><label>向き（${esc({ auto: "自動", "auto?": "自動・曖昧", corrected: "訂正", pinned: "固定" }[p.orientationBy] || "自動")}）</label><button data-act="orient" data-key="${esc(key)}" data-v="${(o + 270) % 360}" title="左に回す">↺</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 90) % 360}" title="右に回す">↻</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 180) % 360}">上下</button> <span class="mute">${o}°</span></div>`;
   h += `<div class="row"><label>移す</label><select id="pMove">${notes.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select> <button data-act="move" data-key="${esc(key)}">移す</button></div>`;
   h += `<div class="row"><label>並べ替え</label><select id="pAfter">${others.map(x => `<option value="${esc(x.strokes?.[0] || x.created)}">${n.pages.indexOf(x) + 1} 枚目の後</option>`).join("")}</select> <button data-act="after" data-key="${esc(key)}">移す</button></div>`;
   h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
   const src = [...new Set((p.strokes || []).map(id => L.rawOf?.get(id)).filter(Boolean))];
   h += `<div class="row"><label>生データ</label>${src.map(x => `<code>${esc(x)}</code>`).join("<br>") || "—"}<div class="mute" style="font-size:12px">${p.strokes?.length || 0} 画 · <code>${esc(key)}</code></div></div>`;
   return h + `</div></div>`;
+}
+
+function cutLabel(p) {
+  const id = p.strokes?.[cut]; return id ? `${cut + 1} / ${p.strokes.length} 画 · ${fmtTime(keyTime(id))}` : "";
+}
+function declOptions() {
+  const syms = [...new Set(L.binders.map(b => b.symbol).filter(Boolean))];
+  const opts = [["close", "ノートを閉じる"], ["check", "チェック（なんでもノートの新しいページ）"], ["01", "01（新しい正式ノート）"]]
+    .concat(syms.map(x => [x + "01", `${x}01（${x} の新しいノート）`]), [["", "その他（右に入力）"]]);
+  return opts.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+}
+// 前のページとつなぐ方法: 手で分けたページなら split の訂正を消す。チェック・番号で始まったページなら、その宣言を「なし」と読み直す
+function joinAction(n, i) {
+  if (i <= 0) return null;
+  const p = n.pages[i];
+  const sp = L.corr.items.findIndex((c, k) => !staged.del.has(k) && c.split === true && c.before === p.created);
+  if (sp >= 0) return { label: "分けた訂正を取り消します", run: () => { staged.del.add(sp); } };
+  const sa = staged.add.findIndex(c => c.split === true && c.before === p.created);
+  if (sa >= 0) return { label: "未保存の分割をやめます", run: () => { staged.add.splice(sa, 1); } };
+  const ev = (n.events || []).find(e => e.key === p.created && (e.kind === "check" || e.kind === "number"));
+  if (ev) return { label: `この紙の${ev.kind === "check" ? "チェック" : "番号"}を宣言ではなく筆記として扱います`, run: () => { staged.add.push({ command: ev.key, read: "none" }); } };
+  return null;
+}
+const isDecl = v => v === "close" || v === "check" || /^[ΓΔΘΛΞΠΣΥΦΨΩ]?\d{1,4}$/.test(v);
+function localISO(d) {
+  const p = x => String(x).padStart(2, "0"), o = -d.getTimezoneOffset(), sg = o >= 0 ? "+" : "-";
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00${sg}${p(Math.floor(Math.abs(o) / 60))}:${p(Math.abs(o) % 60)}`;
 }
 
 function allPending() {
@@ -433,9 +542,15 @@ function viewPending() {
   let h = `<h2>要確認</h2><table><tr><th></th><th>ノート</th><th>内容</th><th></th></tr>`;
   for (const q of items) {
     const cmd = /^cmd:/.test(q.key) && q.anchor;
-    h += `<tr><td>${prevSVG(q.preview)}</td><td>${esc(q.note.title)}</td><td>${esc(q.reason || q.kind)}${q.value ? ` <code>${esc(q.value)}</code>` : ""}</td><td style="white-space:nowrap">`;
-    h += `<button data-ok="${esc(q.key)}">確認済み</button>`;
-    if (cmd) h += ` <input size="5" placeholder="${esc(q.value || "")}" data-read-in="${esc(q.anchor)}"> <button data-read="${esc(q.anchor)}">読み直す</button>`;
+    const done = effectiveItems().some(c => c.ok === q.key || (cmd && c.command === q.anchor));
+    h += `<tr${done ? ` style="opacity:.45"` : ""}><td>${prevSVG(q.preview, true)}</td><td>${esc(q.note.title)}${q.page ? `<br><button class="link" style="white-space:nowrap" data-goto="${esc(q.note.id)}|${esc(q.page)}">ページ</button>` : ""}</td><td>${esc(q.reason || q.kind)}${q.value ? ` <code>${esc(q.value)}</code>` : ""}</td><td>`;
+    h += `<button data-ok="${esc(q.key)}">このままでよい</button>`;
+    if (cmd) {
+      const cands = [...new Set([q.value, "check", "none"].filter(Boolean))];
+      h += `<div class="keys">${cands.map(v => `<button data-read="${esc(q.anchor)}" data-v="${esc(v)}">${v === "none" ? "宣言ではない" : v === "check" ? "チェック" : esc(v)}</button>`).join("")}</div>`;
+      h += `<div class="keys">${SYMBOLS.concat("0123456789".split("")).map(k => `<button data-key-in="${esc(q.anchor)}" data-k="${k}">${k}</button>`).join("")}<button data-key-in="${esc(q.anchor)}" data-k="⌫">⌫</button></div>`;
+      h += `<input size="6" data-read-in="${esc(q.anchor)}"> <button data-read="${esc(q.anchor)}">この読みにする</button>`;
+    }
     h += `</td></tr>`;
   }
   return h + `</table>`;
@@ -443,12 +558,12 @@ function viewPending() {
 
 function viewCorr() {
   let h = `<h2>訂正 <span class="mute" style="font-size:13px;font-weight:400">${L.corr.items.length} 件</span></h2><table><tr><th>#</th><th>内容</th><th>JSON</th><th></th></tr>`;
-  L.corr.items.forEach((c, i) => {
-    const d = staged.del.has(i);
-    h += `<tr class="${d ? "del" : ""}"><td class="mute">${i + 1}</td><td>${esc(describe(c))}${c.memo ? `<div class="mute">${esc(c.memo)}</div>` : ""}</td><td><code>${esc(JSON.stringify(c))}</code></td><td><button class="link" data-del="${i}">${d ? "戻す" : "取り消す"}</button></td></tr>`;
+  L.corr.items.forEach((c0, i) => {
+    const d = staged.del.has(i), c = staged.edit.get(i) || c0;
+    h += `<tr class="${d ? "del" : staged.edit.has(i) ? "add" : ""}"><td class="mute">${i + 1}</td><td>${esc(describe(c))}${c.memo ? `<div class="mute">${esc(c.memo)}</div>` : ""}</td><td><code>${esc(JSON.stringify(c))}</code></td><td style="white-space:nowrap"><button class="link" data-memo="${i}">メモ</button> <button class="link" data-del="${i}">${d ? "戻す" : "取り消す"}</button></td></tr>`;
   });
   staged.add.forEach((c, i) => {
-    h += `<tr class="add"><td class="mute">+</td><td>${esc(describe(c))}</td><td><code>${esc(JSON.stringify(c))}</code></td><td><button class="link" data-unstage="${i}">やめる</button></td></tr>`;
+    h += `<tr class="add"><td class="mute">+</td><td>${esc(describe(c))}${c.memo ? `<div class="mute">${esc(c.memo)}</div>` : ""}</td><td><code>${esc(JSON.stringify(c))}</code></td><td style="white-space:nowrap"><button class="link" data-memo-new="${i}">メモ</button> <button class="link" data-unstage="${i}">やめる</button></td></tr>`;
   });
   return h + `</table>`;
 }
@@ -552,15 +667,53 @@ document.addEventListener("click", async ev => {
   const d = t.dataset;
   if (d.tab) { tab = d.tab; sel.page = null; return render(); }
   if (d.note) { tab = "notes"; sel = { note: d.note, page: null }; return render(); }
-  if (d.page) { sel.page = d.page; return render(); }
+  if (d.page) { if (picking) { picked.has(d.page) ? picked.delete(d.page) : picked.add(d.page); return render(); } sel.page = d.page; cut = 0; return render(); }
   if ("back" in d) { sel.page = null; return render(); }
-  if (d.step) { const n = L.notes.find(x => x.id === sel.note); let i = n.pages.findIndex(p => p.id === sel.page);
+  if (d.step) { cut = 0; const n = L.notes.find(x => x.id === sel.note); let i = n.pages.findIndex(p => p.id === sel.page);
     do i += +d.step; while (n.pages[i] && !vis(n.pages[i])); if (n.pages[i]) sel.page = n.pages[i].id; return render(); }
   if (d.renameBinder) { const b = L.binders.find(x => x.id === d.renameBinder); const t2 = prompt("バインダの名前", b.title); if (t2 && t2.trim() && t2 !== b.title) stage({ binder: b.id, title: t2.trim() }); return; }
   if (d.renameNote) { const n = L.notes.find(x => x.id === d.renameNote); const t2 = prompt("ノートの名前", n.title); if (t2 && t2.trim() && t2 !== n.title) stage({ note: n.id, title: t2.trim() }); return; }
   if (d.excludeNote) { const n = L.notes.find(x => x.id === d.excludeNote); if (confirm(`「${n.title}」をゴミ箱へ移しますか`)) stage({ note: n.id, exclude: true }); return; }
+  if ("pick" in d) { picking = !picking; picked.clear(); return render(); }
+  if (d.bulk) {
+    const n = L.notes.find(x => x.id === sel.note); const ps = n.pages.filter(p => picked.has(p.id));
+    const to = $("#bulkTo")?.value, rot = +($("#bulkRot")?.value || 0);
+    for (const p of ps) { const k = p.strokes?.[0] || p.created;
+      staged.add.push(d.bulk === "trash" ? { pageOf: k, exclude: true } : d.bulk === "rot" ? { pageOf: k, orientation: rot } : { pageOf: k, note: to }); }
+    picked.clear(); picking = false; renderStaged(); return render();
+  }
+  if (d.goto) { const [nid, pid] = d.goto.split("|"); tab = "notes"; sel = { note: nid, page: pid }; return render(); }
+  if (d.rebind) {
+    const t2 = prompt(`この時刻より後に書いた ${d.rebind} を新しいバインダにします（例 2027-04-01 00:00）`, fmtTime(new Date()));
+    if (!t2) return; const dt = new Date(t2.replace(" ", "T")); if (isNaN(dt)) return toast("日時を読めません");
+    return stage({ time: localISO(dt), symbol: d.rebind, newBinder: true });
+  }
+  if (d.memo != null || d.memoNew != null) {
+    const isNew = d.memoNew != null, i = +(isNew ? d.memoNew : d.memo);
+    const c = isNew ? staged.add[i] : (staged.edit.get(i) || L.corr.items[i]);
+    const m = prompt("メモ", c.memo || ""); if (m === null) return;
+    const nc = { ...c, memo: m.trim() || undefined };
+    if (isNew) staged.add[i] = nc; else staged.edit.set(i, nc);
+    renderStaged(); return render();
+  }
+  if (d.keyIn) {
+    const inp = document.querySelector(`[data-read-in="${CSS.escape(d.keyIn)}"]`);
+    inp.value = d.k === "⌫" ? inp.value.slice(0, -1) : inp.value + d.k; return;
+  }
   if (d.act) {
     const k = d.key;
+    if (["split", "declare", "join"].includes(d.act)) {
+      const n = L.notes.find(x => x.id === sel.note), i = n.pages.findIndex(p => p.id === d.pid), p = n.pages[i];
+      const at = p.strokes?.[cut];
+      if (d.act === "split") { if (cut > 0 && at) { stage({ before: at, split: true }); sel.page = "p-" + at; cut = 0; render(); } return; }
+      if (d.act === "declare") {
+        const v = ($("#declV").value || $("#declIn").value).trim();
+        if (!isDecl(v)) return toast("例: close・check・01・Γ01・Γ3・12");
+        if (!at) return; return stage({ before: at, write: v });
+      }
+      const j = joinAction(n, i); if (j) { j.run(); sel.page = n.pages[i - 1].id; renderStaged(); return render(); }
+      return;
+    }
     if (d.act === "number") { const v = $("#pNum").value.trim(); if (!/^[1-9]\d{0,3}$/.test(v)) return toast("1–9999 の数字"); return stage({ pageOf: k, number: v }); }
     if (d.act === "orient") return stage({ pageOf: k, orientation: +d.v });
     if (d.act === "move") return stage({ pageOf: k, note: $("#pMove").value });
@@ -568,7 +721,7 @@ document.addEventListener("click", async ev => {
     if (d.act === "exclude") return stage({ pageOf: k, exclude: true });
   }
   if (d.ok) return stage({ ok: d.ok });
-  if (d.read) { const v = document.querySelector(`[data-read-in="${CSS.escape(d.read)}"]`).value.trim();
+  if (d.read) { const v = d.v || document.querySelector(`[data-read-in="${CSS.escape(d.read)}"]`).value.trim();
     if (!(v === "none" || v === "check" || /^([ΓΔΘΛΞΠΣΥΦΨΩ])?\d{1,4}$/.test(v) && /\d/.test(v))) return toast("例: Σ3・01・check・none");
     return stage({ command: d.read, read: v }); }
   if (d.del != null) { const i = +d.del; staged.del.has(i) ? staged.del.delete(i) : staged.del.add(i); renderStaged(); return render(); }
@@ -579,11 +732,29 @@ document.addEventListener("click", async ev => {
   if (d.trashPage) { const [nid, pid] = d.trashPage.split("|"); tab = "notes"; sel = { note: nid, page: pid }; return render(); }
   if (d.report) { openReport = openReport === d.report ? null : d.report; return render(); }
 });
+document.addEventListener("input", e => {
+  if (e.target.id !== "cut") return;
+  cut = +e.target.value;
+  const n = L.notes.find(x => x.id === sel.note), p = n?.pages.find(x => x.id === sel.page); if (!p) return;
+  $("#bigSvg").innerHTML = pageSVG(p, L.strokes, undefined, cut);
+  $("#cutAt").textContent = cutLabel(p);
+  const b = document.querySelector('[data-act="split"]'); if (b) b.disabled = cut <= 0;
+});
+// ドラッグで並べ替え: 落とした先のページの後ろへ（訂正 after）
+let dragId = null;
+document.addEventListener("dragstart", e => { const c = e.target.closest?.("[data-page]"); if (c) { dragId = c.dataset.page; e.dataTransfer.effectAllowed = "move"; } });
+document.addEventListener("dragover", e => { const c = e.target.closest?.("[data-page]"); if (dragId && c && c.dataset.page !== dragId) { e.preventDefault(); document.querySelectorAll(".card.drop").forEach(x => x.classList.remove("drop")); c.classList.add("drop"); } });
+document.addEventListener("drop", e => {
+  const c = e.target.closest?.("[data-page]"); if (!dragId || !c) return; e.preventDefault();
+  const n = L.notes.find(x => x.id === sel.note), a = n.pages.find(p => p.id === dragId), b = n.pages.find(p => p.id === c.dataset.page);
+  dragId = null; if (a && b && a !== b) stage({ pageOf: a.strokes?.[0] || a.created, after: b.strokes?.[0] || b.created });
+});
+document.addEventListener("dragend", () => { dragId = null; document.querySelectorAll(".card.drop").forEach(x => x.classList.remove("drop")); });
 $("#save").onclick = save;
-$("#discard").onclick = () => { staged.add = []; staged.del.clear(); renderStaged(); render(); };
+$("#discard").onclick = () => { staged.add = []; staged.del.clear(); staged.edit.clear(); renderStaged(); render(); };
 $("#reload").onclick = async () => { try { await loadAll(); render(); } catch (e) { toast(e.message, 6000); } };
 $("#logout").onclick = () => { if (confirm("トークンを消しますか")) { localStorage.removeItem("pa.token"); location.reload(); } };
-window.addEventListener("beforeunload", e => { if (staged.add.length || staged.del.size) e.preventDefault(); });
+window.addEventListener("beforeunload", e => { if (stagedCount()) e.preventDefault(); });
 document.addEventListener("keydown", e => {
   if (!sel.page || tab !== "notes" || e.target.matches("input, select")) return;
   if (e.key === "ArrowLeft") document.querySelector('[data-step="-1"]')?.click();
