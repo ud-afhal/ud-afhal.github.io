@@ -214,7 +214,8 @@ function appleJSON(v, ind = "") {
 
 // ---------- タブ ----------
 // 上に並べるタブ（よく使う順）。タブを足すとき（ペンの Bluetooth 接続など）は、ここに 1 行足して render に画面を足す。
-// badge は数を返す関数（0 なら出さない）
+// badge は数を返す関数（0 なら出さない）。when を付けると、それが true のときだけ出す
+//   例: { id: "pen", label: "ペン", when: () => !!window.PenArchivePen?.supported },
 const TABS = [
   { id: "notes", label: "ノート" },
   { id: "pending", label: "要確認", badge: () => allPending().filter(q => !pendingDone(q)).length },
@@ -230,7 +231,7 @@ const MENU_TABS = [
   { id: "settings", label: "設定" },
 ];
 function renderNav() {
-  const shown = TABS.slice();
+  const shown = TABS.filter(t => !t.when || t.when());
   const extra = MENU_TABS.find(t => t.id === tab);
   if (extra) shown.push(extra);   // メニューから開いた画面も、開いている間はタブに出す
   $("#tabs").innerHTML = shown.map(t => { const k = t.badge ? t.badge() : 0;
