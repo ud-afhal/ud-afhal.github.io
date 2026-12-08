@@ -285,10 +285,7 @@ class PenLink {
     this.onGone = () => { this.closed = true; this.emit({ type: "disconnected" }); this.fail(new Error("ペンとの接続が切れました")); };
     this.device.addEventListener?.("gattserverdisconnected", this.onGone);
     this.log(`ペン「${this.device.name || "名前なし"}」につなぎます${device ? "（前に選んだペン）" : ""}`);
-    // 前に選んだペンは、寝ている・離れているとつながらないまま待ち続けることがあるので、時間を区切る
-    const server = await this.step("接続", () => device
-      ? Promise.race([this.device.gatt.connect(), new Promise((_, rej) => setTimeout(() => rej(new Error("ペンが見つかりません（ペン先を押して起こしてください）")), 15000))])
-      : this.device.gatt.connect());
+    const server = await this.step("接続", () => device ? this.reconnect() : this.device.gatt.connect());
     // SDK と同じく 128 bit のサービスを先に探し、なければ 16 bit（M1+ は 16 bit）
     const [n, w] = await this.step("サービスの取得", async () => {
       let svc = null;
@@ -372,6 +369,27 @@ class PenLink {
   }
   // リアルタイム送信（UsingNote、0x11）は頼まない。頼むとペンは接続中の筆跡を本体に残さずに送ってくるが、
   // 頼まなければ接続中に書いた筆跡も本体に残る（2026-12-09 に実機で確認）。このページは本体から取り込むだけにする
+  /** 前に選んだペンにつなぎ直す。ブラウザを開き直したあとは、電波（広告）を一度受けないとつながらないことがあるので、
+   *  まずそのままつなぎ、だめなら watchAdvertisements で広告を待ってからもう一度つなぐ。どちらも時間を区切る */
+  async reconnect() {
+    const timeout = (ms, msg) => new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms));
+    try { return await Promise.race([this.device.gatt.connect(), timeout(8000, "応答がありません")]); }
+    catch (first) {
+      this.log(`そのままではつながりませんでした（${describeError(first)}）`);
+      if (typeof this.device.watchAdvertisements !== "function") { this.log("このブラウザには、ペンの電波を待つ機能（watchAdvertisements）がありません"); throw first; }
+      try { this.device.gatt.disconnect(); } catch {}
+      this.log("ペンの電波を待ちます（ペン先を押して起こしてください）");
+      const ac = typeof AbortController === "function" ? new AbortController() : null;
+      try {
+        await Promise.race([new Promise((res, rej) => {
+          this.device.addEventListener("advertisementreceived", () => res(), { once: true });
+          this.device.watchAdvertisements(ac ? { signal: ac.signal } : undefined).catch(rej);
+        }), timeout(10000, "ペンの電波が見つかりません")]);
+      } finally { try { ac?.abort(); } catch {} }
+      this.log("ペンの電波を受けました。つなぎます");
+      return await Promise.race([this.device.gatt.connect(), timeout(10000, "応答がありません")]);
+    }
+  }
   disconnect() {
     // つなぎかけ（時間切れ）も止めるため、connected でなくても呼ぶ
     try { this.device?.gatt?.disconnect(); } catch {}
@@ -426,6 +444,12 @@ const MIN_REMAINING = 3;                  // 誤りの残りがこれより少�
 let host = null;
 const ui = { phase: "idle", log: [], progress: null, result: null, error: "", link: null, pinAsk: null, available: null, known: null };
 const LAST_PEN_KEY = "pa.pen.last";
+// 前のペンへの接続が失敗したら、次からは選択画面を先に出す（ブラウザを開き直すとつながらないことがある）。
+// このタブで選び直したあとは、前のペンでつながる
+const KNOWN_FAILED_KEY = "pa.pen.knownFailed";
+let pickedHere = false;
+const knownFirst = () => { if (pickedHere) return true; try { return !localStorage.getItem(KNOWN_FAILED_KEY); } catch { return true; } };
+const setKnownFailed = v => { try { if (v) localStorage.setItem(KNOWN_FAILED_KEY, "1"); else localStorage.removeItem(KNOWN_FAILED_KEY); } catch {} };
 /** 前に選んだペンを探しておく（押したときにすぐつなぎ始められるように、先に済ませる） */
 async function findKnown() {
   let last = null; try { last = localStorage.getItem(LAST_PEN_KEY); } catch {}
@@ -460,7 +484,8 @@ function view() {
   if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
   h += `<div class="bar" style="margin:10px 0">`;
   const busy = !["idle", "done", "error"].includes(ui.phase);
-  if (ui.known) h += `<button class="primary" data-pen-act="importKnown" ${busy ? "disabled" : ""}>取り込む（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選び直す</button>`;
+  if (ui.known && knownFirst()) h += `<button class="primary" data-pen-act="importKnown" ${busy ? "disabled" : ""}>取り込む（${escH(ui.known.name || "前のペン")}）</button> <button data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選び直す</button>`;
+  else if (ui.known) h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button> <button data-pen-act="importKnown" ${busy ? "disabled" : ""}>前のペン（${escH(ui.known.name || "名前なし")}）で試す</button>`;
   else h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button>`;
   if (busy && ui.link) h += ` <button data-pen-act="stop">中止</button>`;
   if (pend && !busy) h += ` <button data-pen-act="retry">控えの ${pend.strokes.length} 画を保存し直す</button> <button class="danger" data-pen-act="drop">控えを捨てる</button>`;
@@ -521,6 +546,7 @@ async function runImport(known = null) {
   try {
     let s = await connecting;
     try { localStorage.setItem(LAST_PEN_KEY, link.device.id); } catch {}
+    if (known) setKnownFailed(false); else pickedHere = true;
     await authorize(link, s);
     ui.phase = "fetching"; refresh();
     const got = await link.fetchOffline(p => { ui.progress = p; refresh(); });
@@ -537,7 +563,8 @@ async function runImport(known = null) {
   } catch (e) {
     link.disconnect();
     ui.phase = "error";
-    ui.error = known ? `前に選んだペンにつながりませんでした: ${describeError(e)}。ペン先を押して起こしてからもう一度押すか、「ペンを選び直す」を押してください。`
+    if (known && !pickedHere) setKnownFailed(true);
+    ui.error = known ? `前に選んだペンにつながりませんでした（${describeError(e)}）。「${knownFirst() ? "ペンを選び直す" : "ペンを選んで取り込む"}」でペンを選んでください。`
       : e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧に出ないときは、ペン先を押してペンを起こし、iPad のアプリなどほかの機器につながっていないかを確かめてください。" : describeError(e);
     log("中断: " + ui.error);
   } finally { running = false; ui.link = null; ui.pinAsk = null; refresh(); findKnown(); }
