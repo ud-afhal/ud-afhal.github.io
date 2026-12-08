@@ -224,7 +224,7 @@ const TABS = [
   { id: "pending", label: "要確認", badge: () => allPending().filter(q => !pendingDone(q)).length },
   { id: "send", label: "送付", badge: () => pendingSends().length },
   { id: "papers", label: "論文" },
-  { id: "pen", label: "ペン", when: () => !!window.PenArchivePen?.supported },
+  { id: "pen", label: "ペン", when: () => !!window.PenArchivePen },
 ];
 // 「…」のメニューから開く画面（あまり使わないもの）
 const MENU_TABS = [
