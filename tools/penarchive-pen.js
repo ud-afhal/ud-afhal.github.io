@@ -396,8 +396,14 @@ function setPin(id, pin) { try { const m = pins(); if (pin) m[id] = pin; else de
 function view() {
   const pend = loadPending();
   let h = `<h2>ペンから取り込む</h2>`;
-  h += `<p class="mute">書いたあと、このページを開いたまま「取り込む」を押すと、ペン本体に保存された筆跡を受け取り、生データ（raw）に加えて保存します。`
-    + `ペン本体のデータは消しません。すでに取り込んだ筆跡は加えないので、何度取り込んでもかまいません。iPad のアプリがペンにつながっているときは、先にアプリ側で切ってください。</p>`;
+  if (!supported) {
+    return h + `<div class="status"><b>このブラウザでは使えません</b><div class="mute" style="font-size:14px;margin-top:4px">`
+      + `ペンとの通信（Web Bluetooth）に対応したブラウザが要ります。使えるのは、Mac・Windows・Android の Chrome または Edge、iPhone・iPad では Bluefy などの Web Bluetooth 対応ブラウザです。`
+      + `iPad・iPhone の Safari や Chrome、Mac の Safari、Firefox では使えません。iPad では、これまでどおりアプリで取り込んでください。</div></div>`;
+  }
+  h += `<p class="mute">ペンの登録は要りません。ペンの電源を入れて「取り込む」を押すと、ブラウザが近くのペンの一覧を出すので、そこから選んで「ペア設定」（接続）を押します。`
+    + `PIN を設定しているペンなら、続けて PIN を聞きます。そのあと、ペン本体に保存された筆跡を受け取り、生データ（raw）に加えて保存し、接続を切ります。</p>`
+    + `<p class="mute">ペン本体のデータは消しません。すでに取り込んだ筆跡は加えないので、何度取り込んでもかまいません。iPad のアプリがペンにつながっていると一覧に出ないので、先にアプリ側で切ってください。このページは開いたままにしてください。</p>`;
   if (ui.available === false) h += `<p class="warn">このブラウザでは Bluetooth が使えません（Bluetooth が切れている、または許可されていません）。</p>`;
   h += `<div class="bar" style="margin:10px 0">`;
   const busy = !["idle", "done", "error"].includes(ui.phase);
@@ -467,7 +473,7 @@ async function runImport() {
   } catch (e) {
     link.disconnect();
     ui.phase = "error";
-    ui.error = e?.name === "NotFoundError" ? "ペンが選ばれませんでした。" : (e?.message || String(e));
+    ui.error = e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧にペンが出ないときは、ペンの電源が入っているか、iPad のアプリなどほかの機器につながっていないか、この端末の Bluetooth が入っているかを確かめてください。" : (e?.message || String(e));
     log("中断: " + ui.error);
   } finally { ui.link = null; ui.pinAsk = null; refresh(); }
 }
