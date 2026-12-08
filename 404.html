@@ -7,6 +7,10 @@
 <title>ページが見つかりません | Chicken-generic over Rice</title>
 <!-- このページは存在しないあらゆるURLで返されるため，パスはすべて / から始める絶対パスで書く． -->
 <link rel="stylesheet" href="/style.css">
+<style>
+.notfound-photo { margin: 1.5em 0 0; max-width: 640px; }
+.notfound-photo img { display: block; width: 100%; height: auto; border-radius: 6px; }
+</style>
 
 </head><body id="top"><header class="site-header"><a class="site-brand" href="/"><img src="/images/header.png" alt=""></a><nav class="site-nav" aria-label="メインナビゲーション"><a href="/">ホーム</a><a href="/materials.html">資料</a><a href="/updates.html">更新履歴</a><a href="/about.html">このサイトについて</a><a href="/links.html">リンク</a></nav>
 </header>
@@ -18,7 +22,26 @@
 <li><a href="/materials.html">資料一覧を見る</a></li>
 <li><a href="/updates.html">更新履歴を見る</a></li>
 </ul>
+<figure class="notfound-photo">
+<img id="notfound-photo" src="/images/404/dogs-2026-12.webp" width="1200" height="676" alt="ソファでくつろぐ白とグレーの2匹の犬">
+</figure>
 </main>
 <footer class="site-footer">© 2026 Ud.afhal</footer>
+<script>
+// 表示する写真の一覧．追加するときは images/404/ に置き，ここに1行足す．
+// 読み込みのたびにランダムに1枚を選ぶ（JavaScriptが無効なら img の初期値を表示）．
+const NOT_FOUND_PHOTOS = [
+  { src: "/images/404/dogs-2026-12.webp", width: 1200, height: 676, alt: "ソファでくつろぐ白とグレーの2匹の犬" }
+];
+(() => {
+  const img = document.getElementById("notfound-photo");
+  const photo = NOT_FOUND_PHOTOS[Math.floor(Math.random() * NOT_FOUND_PHOTOS.length)];
+  if (!img || !photo) return;
+  img.src = photo.src;
+  img.width = photo.width;
+  img.height = photo.height;
+  img.alt = photo.alt;
+})();
+</script>
 </body>
 </html>
