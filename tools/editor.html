@@ -926,7 +926,9 @@
 
     .layout {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      /* プレビュー列は公開ページの本文の幅（52rem）に枠線・スクロールバーの分を
+         足した幅まで広げる。ソース列は 22rem を下回らないようにする。 */
+      grid-template-columns: minmax(22rem, 1fr) minmax(0, calc(52rem + 20px));
       align-items: start;
       gap: 16px;
       max-width: 1600px;
@@ -1127,9 +1129,13 @@
       cursor: default;
     }
 
+    /* プレビューは公開ページと同じ構造（.public-page .public-document >
+       .document-heading / .paper）で描画し、本文の体裁は公開用の
+       スタイル（public-styles・publication-styles）だけで決める。
+       ここで .paper や #preview の見た目を上書きしないこと。 */
     .preview-wrap {
       min-height: 60vh;
-      background: #fff;
+      background: var(--site-background);
     }
 
     /* 2列表示では、プレビューをソース入力欄と同じ高さにして内部でスクロールする。
@@ -1223,103 +1229,6 @@
       color: #237a3b;
     }
 
-    #preview {
-      max-width: 760px;
-      margin: 0 auto;
-      padding: clamp(20px, 4vw, 48px) clamp(18px, 3vw, 32px);
-      background: transparent;
-      font-family:
-        Georgia,
-        "Yu Mincho",
-        "Hiragino Mincho ProN",
-        "YuMincho",
-        "MS PMincho",
-        serif;
-      font-size: 16px;
-      line-height: 1.8;
-    }
-
-    #preview h1,
-    #preview h2,
-    #preview h3 {
-      font-family: inherit;
-      line-height: 1.5;
-    }
-
-    #preview h1 {
-      padding-bottom: .25em;
-      border-bottom: 1px solid #bbb;
-      font-size: 1.55em;
-    }
-
-    #preview h2 {
-      margin-top: 1.6em;
-      font-size: 1.25em;
-    }
-
-    #preview p,
-    #preview ul,
-    #preview ol {
-      margin-top: .65em;
-      margin-bottom: .65em;
-    }
-
-    #preview a.reference {
-      color: #0000ee;
-      text-decoration: none;
-    }
-
-    #preview a.reference:hover {
-      text-decoration: underline;
-    }
-
-    #preview .citation,
-    #preview .backref {
-      color: #2563eb;
-      text-decoration: none;
-    }
-
-    #preview .citation:hover,
-    #preview .backref:hover {
-      text-decoration: underline;
-    }
-
-    #preview .table-of-contents {
-      padding: 12px 18px;
-      border: 1px solid #ddd;
-    }
-
-    #preview .table-of-contents h2 {
-      margin: .1em 0 .4em;
-      font-size: 1.1em;
-    }
-
-    #preview .table-of-contents ol {
-      margin: .2em 0;
-    }
-
-    #preview .table-of-contents a {
-      color: inherit;
-      text-decoration: none;
-    }
-
-    #preview .table-of-contents a:hover {
-      text-decoration: underline;
-    }
-
-    #preview .bibliography h2 {
-      padding-bottom: .25em;
-      border-bottom: 1px solid #dadce0;
-    }
-
-    #preview .reason-text > :first-child {
-      margin-top: 0;
-    }
-
-    #preview .reason-text > :last-child {
-      margin-bottom: 0;
-    }
-
     @media (max-width: 900px) {
       .editor-toolbar {
         position: static;
@@ -1335,10 +1244,6 @@
 
       #source {
         min-height: 40vh;
-      }
-
-      #preview {
-        padding: 24px 18px;
       }
 
       .preview-wrap {
@@ -1391,10 +1296,6 @@
       .panel {
         overflow: visible;
         border: 0;
-      }
-
-      #preview {
-        max-width: none;
       }
 
       .preview-wrap,
@@ -1906,8 +1807,11 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
     <section class="panel">
       <h2 class="panel-title">HTMLプレビュー</h2>
 
-      <div class="preview-wrap">
-        <article class="paper" id="preview"></article>
+      <div class="preview-wrap public-page">
+        <div class="public-document">
+          <header class="document-heading" id="preview-heading"></header>
+          <article class="paper" id="preview"></article>
+        </div>
       </div>
 
       <div
@@ -1924,6 +1828,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
 
       const {
         compileDocument,
+        renderDocumentHeading,
         buildPage,
         createRuntime,
         escapeHTML
@@ -1933,6 +1838,37 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
 
       const sourceElement = document.getElementById("source");
       const previewElement = document.getElementById("preview");
+      const previewHeadingElement =
+        document.getElementById("preview-heading");
+      let previewHeadingHTML = null;
+
+      // 表題・著者・更新日の欄を公開ページ（buildPage）と同じ内容で描画する。
+      // 変化したときだけ差し替え、MathJaxの処理順を保つため組版はキューに載せる。
+      function renderPreviewHeading(meta) {
+        const html = renderDocumentHeading(meta);
+
+        if (html === previewHeadingHTML) {
+          return Promise.resolve();
+        }
+
+        previewHeadingHTML = html;
+
+        return runtime.whenReady(async (mathJax) => {
+          if (html !== previewHeadingHTML) {
+            return;
+          }
+
+          if (mathJax) {
+            mathJax.typesetClear([previewHeadingElement]);
+          }
+
+          previewHeadingElement.innerHTML = html;
+
+          if (mathJax) {
+            await mathJax.typesetPromise([previewHeadingElement]);
+          }
+        });
+      }
       const diagnosticsElement = document.getElementById("diagnostics");
 
       // 「共通CSSを保存」で書き出すスタイルシート。
@@ -3167,10 +3103,14 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
 
           previousToggles = result.toggles;
 
+          const headingRendered = renderPreviewHeading(result.meta);
+
           const rendered = await renderPreview(
             result.html,
             job.epoch
           );
+
+          await headingRendered;
 
           const available = rendered.available;
 

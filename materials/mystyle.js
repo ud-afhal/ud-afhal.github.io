@@ -3098,26 +3098,12 @@
     };
   }
 
-  function buildPage(source) {
-    const result = compileDocument(source);
-    const site = DEFAULT_SITE;
-
-    const titleText = result.meta.title?.text || "無題";
-    const headingHTML = result.meta.title?.html || "無題";
-
-    const title = escapeHTML(titleText);
-    const siteName = escapeHTML(site.siteName.trim());
-
-    const pageTitle = siteName
-      ? `${title} | ${siteName}`
-      : title;
-
-    const urls = Object.fromEntries(
-      URL_KEYS.map((key) => [key, escapeHTML(safeURL(site[key]))])
-    );
-
-    const author = result.meta.author ?? plainField(site.author);
-    const date = result.meta.date ?? plainField(site.updatedDate);
+  // 公開ページの表題欄（<header class="document-heading"> の中身）。
+  // buildPage と editor.html のプレビューで共通に使う。
+  function renderDocumentHeading(meta, site = DEFAULT_SITE) {
+    const headingHTML = meta.title?.html || "無題";
+    const author = meta.author ?? plainField(site.author);
+    const date = meta.date ?? plainField(site.updatedDate);
     const metadata = [];
 
     if (author.text) {
@@ -3141,6 +3127,31 @@
         </div>
       `
       : "";
+
+    return `
+      <h1>${headingHTML}</h1>
+      ${metadataHTML}
+    `;
+  }
+
+  function buildPage(source) {
+    const result = compileDocument(source);
+    const site = DEFAULT_SITE;
+
+    const titleText = result.meta.title?.text || "無題";
+
+    const title = escapeHTML(titleText);
+    const siteName = escapeHTML(site.siteName.trim());
+
+    const pageTitle = siteName
+      ? `${title} | ${siteName}`
+      : title;
+
+    const urls = Object.fromEntries(
+      URL_KEYS.map((key) => [key, escapeHTML(safeURL(site[key]))])
+    );
+
+    const documentHeadingHTML = renderDocumentHeading(result.meta, site);
 
     const brandHTML = site.headerImageUrl.trim()
       ? `
@@ -3194,8 +3205,7 @@ window.MathJax = ${JSON.stringify(MATHJAX_CONFIG, null, 2)};
 
   <div class="public-document" id="public-document">
     <header class="document-heading">
-      <h1>${headingHTML}</h1>
-      ${metadataHTML}
+      ${documentHeadingHTML}
     </header>
 
     <main class="paper">
@@ -3245,6 +3255,7 @@ const MystyleRuntime = (${createRuntime.toString()})();
     createMathJaxConfig,
     createRuntime,
     compileDocument,
+    renderDocumentHeading,
     buildPage,
     escapeHTML
   });
