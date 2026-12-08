@@ -87,7 +87,9 @@ tr.del td { text-decoration:line-through; opacity:.5; }
 tr.add td { background:var(--accSoft); }
 .keys { display:flex; flex-wrap:wrap; gap:5px; margin:6px 0; }
 .keys button { padding:6px 10px; min-width:38px; }
-#login { max-width:460px; margin:80px auto; padding:24px; background:var(--card); border-radius:14px; }
+/* hidden は display の指定より優先する（main の display:flex で、ログイン前に空の画面が出て入力欄が下に押し出されていた） */
+[hidden] { display:none !important; }
+#login { max-width:460px; margin:40px auto; padding:24px; background:var(--card); border-radius:14px; }
 #login .row { margin:12px 0; }
 #login input { width:100%; }
 #msg { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg); color:var(--bg); padding:10px 18px; border-radius:12px; display:none; z-index:9; box-shadow:0 6px 20px rgba(0,0,0,.25); }
