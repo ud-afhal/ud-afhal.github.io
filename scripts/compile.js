@@ -26,7 +26,7 @@ const {
 const { buildPage, compileDocument } = require("../materials/mystyle.js");
 
 const OUTPUT = path.join(ROOT, "_site");
-const EXCLUDED = new Set(["_site", "node_modules", "scripts", "README.md"]);
+const EXCLUDED = new Set(["_site", "node_modules", "scripts", "README.md", "status.json"]);
 const DATA_LINE = /^const MATERIALS_AUTO_DATA = .*;$/m;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -336,6 +336,39 @@ function materialsListHTML(items) {
   }).join("");
 }
 
+// 近況（status.json。新しい順の [{ at, text }]）。トップには最新の1件だけを出す。過去の分はファイルに残す
+function readStatus() {
+  try {
+    const list = JSON.parse(readUtf8(path.join(ROOT, "status.json")));
+    return Array.isArray(list) ? list.filter((x) => x && x.text) : [];
+  } catch {
+    return [];
+  }
+}
+
+// "2026-12-08T23:00:00+09:00" → "2026-12-08 23:00"（書いた場所の時刻のまま）
+function statusTime(at) {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String(at || ""));
+  return m ? `${m[1]} ${m[2]}` : "";
+}
+
+function statusHTML(list) {
+  const latest = list[0];
+  if (!latest) return null;
+  const when = statusTime(latest.at);
+  const time = when ? `<time datetime="${escapeHTML(latest.at)}">${escapeHTML(when)}</time> ` : "";
+  return time + escapeHTML(latest.text);
+}
+
+// id で指定した要素の中身を置き換える（既定の文が入っていてもよい）
+function replaceContent(html, id, inner) {
+  const pattern = new RegExp(
+    `(<([a-z][a-z0-9]*)\\b[^>]*\\bid="${id}"[^>]*>)[^<]*(</\\2>)`,
+    "i"
+  );
+  return html.replace(pattern, (_, open, _tag, close) => open + inner + close);
+}
+
 // id で指定した空の要素（<ul id="..."></ul> など）の中身を埋める。
 function fillPlaceholder(html, id, inner) {
   const pattern = new RegExp(
@@ -370,6 +403,8 @@ function optimizeRootPages(items) {
       for (const [id, inner] of Object.entries(lists)) {
         next = fillPlaceholder(next, id, inner);
       }
+      const status = statusHTML(readStatus());
+      if (status !== null) next = replaceContent(next, "auto-status", status);
       return insertIntoHead(next, [canonicalTag(relative)]);
     });
   }

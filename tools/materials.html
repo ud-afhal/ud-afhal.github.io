@@ -92,6 +92,7 @@ tr.put td { background:var(--soft); }
 #rowMenu button[data-trash] { color:#d70015; }
 @media (prefers-color-scheme: dark) { #rowMenu { background:#1c1c1e; } #rowMenu button { color:#f2f2f7; } #rowMenu button:hover { background:#2c2c2e; } }
 tr[data-row-menu] { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+.status-form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 </style>
 <script>
 // アプリ風の見た目（2026-12-08 に決定）
@@ -149,6 +150,7 @@ html.app #msg { border-radius:12px; padding:10px 18px; box-shadow:0 6px 20px rgb
     <button data-tab="site" class="on">公開</button>
     <button data-tab="drafts">下書き</button>
     <button data-tab="trash">ゴミ箱</button>
+    <button data-tab="status">近況</button>
   </nav>
   <div class="grow"></div>
   <div id="staged"><span id="stagedN"></span><button id="discard">破棄</button><button class="primary" id="save">保存</button></div>
@@ -324,6 +326,7 @@ function renderStaged() {
 function render() {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   renderStaged();
+  if (tab === "status") return void viewStatus();
   $("#app").innerHTML = tab === "drafts" ? viewDrafts() : tab === "trash" ? viewTrash() : viewSite();
 }
 function metaCells(sha) {
@@ -509,6 +512,46 @@ async function save() {
   finally { busy = false; $("#save").disabled = false; }
 }
 
+// ---------- 近況 ----------
+// 公開側の status.json（新しい順の [{ at, text }]）。トップページには最新の1件が出る。過去の分も残す
+const STATUS_PATH = "status.json";
+async function readStatus() {
+  const sha = S.site.files.get(STATUS_PATH); if (!sha) return [];
+  try { const v = JSON.parse(utf8(await blob("site", sha)) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function localISO(d) {
+  const p = x => String(x).padStart(2, "0"), o = -d.getTimezoneOffset(), sg = o >= 0 ? "+" : "-";
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00${sg}${p(Math.floor(Math.abs(o) / 60))}:${p(Math.abs(o) % 60)}`;
+}
+const statusTime = at => { const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(at || ""); return m ? `${m[1]} ${m[2]}` : ""; };
+async function viewStatus() {
+  const list = await readStatus();
+  if (tab !== "status") return;
+  const now = localISO(new Date()).slice(0, 16);
+  let h = `<h2>近況</h2><p class="mute" style="margin-top:0">トップページの「近況」に、いちばん新しい1件が出ます。書いたものはすべて残ります。</p>`;
+  h += `<div class="status-form"><input id="stText" maxlength="200" placeholder="一言" style="flex:1;min-width:16em"><input id="stAt" type="datetime-local" value="${now}"><button class="primary" data-status-post>公開する</button></div>`;
+  if (list.length) {
+    h += `<table style="margin-top:16px"><tr><th>日時</th><th>コメント</th></tr>`;
+    list.forEach((x, i) => { h += `<tr><td style="white-space:nowrap">${esc(statusTime(x.at))}${i === 0 ? ` <span class="tag">表示中</span>` : ""}</td><td>${esc(x.text)}</td></tr>`; });
+    h += `</table>`;
+  } else h += `<p class="mute">まだありません</p>`;
+  $("#app").innerHTML = h;
+}
+async function postStatus() {
+  if (busy) return;
+  const text = $("#stText").value.trim(); if (!text) return toast("コメントを入れてください");
+  const v = $("#stAt").value; const d = v ? new Date(v) : new Date();
+  if (isNaN(d)) return toast("日時が正しくありません");
+  busy = true;
+  try {
+    const list = [{ at: localISO(d), text }, ...(await readStatus())].sort((a, b) => new Date(b.at) - new Date(a.at));
+    const bytes = new TextEncoder().encode(JSON.stringify(list, null, 2) + "\n");
+    await commit(S.site, [{ path: STATUS_PATH, bytes }], "近況: " + (text.length > 30 ? text.slice(0, 30) + "…" : text));
+    toast("公開しました。数分でトップページに出ます", 5000);
+  } catch (e) { fail("公開できません: " + e.message); }
+  finally { busy = false; try { await loadAll(); } catch (e) { fail(e.message); } render(); }
+}
+
 // ---------- 移動（下書き ⇄ 公開） ----------
 // 本文と、本文が参照している図（元のリポジトリにあるもの）を移す。
 // 1. 移す先に書く（1コミット） 2. 元から消す（1コミット）。2 で失敗したら、両方にある状態になる
@@ -619,6 +662,7 @@ document.addEventListener("click", async ev => {
   const d = t.dataset;
   try {
     if (d.view) { const i = d.view.indexOf("|"); return await view(d.view.slice(0, i), d.view.slice(i + 1)); }
+    if ("statusPost" in d) return await postStatus();
     if (d.add) return await addFile(d.add);
     if (d.unstage) { staged.delete(d.unstage); return render(); }
     if (d.toDrafts) return await toDrafts(d.toDrafts);
