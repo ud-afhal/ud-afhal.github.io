@@ -86,7 +86,7 @@ function parseSetting(d) {
   if (d.length < 64) return null;
   const b = d[20] & 0x7f;
   return { lock: d[0] === 1, maxRetry: d[1], retry: d[2], maxPressure: u16(d, 13), memoryUsed: d[15],
-    charging: (d[20] >> 7) === 1, battery: b > 100 ? Math.max(0, b - 128) : b, offlineSave: d[21] === 1, localName: str(d, 25, 41) };
+    charging: (d[20] >> 7) === 1, battery: b > 100 ? Math.max(0, b - 128) : b, offlineSave: d[21] === 1, offlineRaw: d[21], localName: str(d, 25, 41) };
 }
 function parseNoteList(d) {
   const notes = [];
@@ -304,6 +304,7 @@ class PenLink {
     this.log(`ペン: ${this.version?.deviceName || "?"}（ファームウェア ${this.version?.firmware || "?"}、プロトコル ${this.version?.protocol || "?"}）`);
     this.send(req.setting());
     const s = await this.readSetting();
+    if (s) this.log(`ペンの設定: オフライン保存 ${s.offlineSave ? "オン" : "オフ"}（値 ${s.offlineRaw}）・メモリ ${s.memoryUsed}% 使用・電池 ${s.battery}%・PIN ${s.lock ? "あり" : "なし"}`);
     return s;
   }
   async readSetting() {
@@ -530,13 +531,13 @@ function askPin(remaining) {
 // ---------- 診断: 接続中に書いた筆跡はペン本体に残るか ----------
 // 1. つないで、いまペン本体にある筆跡を数える（保存しない・消さない）。リアルタイム送信を頼み、接続したまま待つ
 // 2. 書いてもらったあと、切ってつなぎ直し、ペン本体にある筆跡を数え直す。増えた分 = 接続中に書いて本体に残った分
-const diag = { phase: "idle", link: null, device: null, before: null, realtime: 0, added: null, error: "" };
+const diag = { realtimeOn: true, phase: "idle", link: null, device: null, before: null, realtime: 0, added: null, error: "" };
 const strokeIds = strokes => new Set(strokes.map(c => makeStroke(c).id));
-async function diagStart() {
+async function diagStart(realtimeOn = true) {
   if (running) return; running = true;
   const link = new PenLink(log); diag.link = link; ui.link = link;
   const connecting = link.connect();
-  Object.assign(diag, { phase: "connecting", before: null, realtime: 0, added: null, error: "" }); refresh();
+  Object.assign(diag, { realtimeOn, phase: "connecting", before: null, realtime: 0, added: null, error: "" }); refresh();
   try {
     await authorize(link, await connecting);
     diag.device = link.device;
@@ -545,7 +546,7 @@ async function diagStart() {
     diag.before = strokeIds(got.strokes);
     log(`診断: いまペン本体にある筆跡 ${diag.before.size} 画`);
     link.onEvent = e => { if (e.type === "realtime") { diag.realtime = e.count; refresh(); } else if (e.type === "disconnected" && diag.phase === "writing") { diag.error = "書いている途中で接続が切れました。もう一度 1 からやり直してください。"; diag.phase = "idle"; refresh(); } };
-    await link.requestRealtime();
+    if (realtimeOn) await link.requestRealtime(); else log("診断: リアルタイム送信は頼みません（つないだまま待ちます）");
     diag.phase = "writing";
   } catch (e) { link.disconnect(); diag.phase = "idle"; diag.error = describeError(e); }
   finally { running = false; ui.link = null; refresh(); }
@@ -573,14 +574,16 @@ function diagView() {
   let h = `<details class="more" ${diag.phase !== "idle" ? "open" : ""}><summary>診断: 接続中に書いた筆跡はペン本体に残るか</summary>`
     + `<p class="mute" style="font-size:14px">ペンのデータは消さず、GitHub にも保存しません。① で接続したまま数画書き、② を押します。終わったら、ふつうの「取り込む」で取り込めます。</p><div class="bar">`;
   h += `<button data-pen-act="diag1" ${busy || running ? "disabled" : ""}>① つないで始める</button> `;
+  h += `<button data-pen-act="diag1quiet" ${busy || running ? "disabled" : ""}>①′ リアルタイム送信を頼まずに始める</button> `;
   h += `<button data-pen-act="diag2" ${diag.phase === "writing" ? "" : "disabled"}>② 書き終えた（つなぎ直して確かめる）</button>`;
   if (diag.phase === "retry") h += ` <button data-pen-act="diag2pick">ペンを選び直して確かめる</button>`;
   h += `</div>`;
   if (busy) h += `<p><b>${diag.phase === "connecting" ? "つないでいます…（いまペン本体にある筆跡を数えています）" : "切ってつなぎ直し、ペン本体の筆跡を数え直しています…"}</b></p>`;
-  if (diag.phase === "writing") h += `<p><b>接続しています。ペンで数画書いてから ② を押してください。</b> ペンから届いた画: ${diag.realtime}</p>`;
+  if (diag.phase === "writing") h += `<p><b>接続しています。ペンで数画書いてから ② を押してください。</b> ペンから届いた画: ${diag.realtime}${diag.realtimeOn ? "" : "（リアルタイム送信は頼んでいません）"}</p>`;
   if (diag.phase === "done") {
     const n = diag.realtime, m = diag.added;
-    const verdict = n === 0 ? "接続中の筆跡が届かなかったので判定できません（接続中に書いたか確かめてください）。"
+    const verdict = !diag.realtimeOn ? (m > 0 ? `リアルタイム送信を頼まなければ、接続中に書いた筆跡はペン本体に残りました（${m} 画）。` : "リアルタイム送信を頼まなくても、接続中に書いた筆跡はペン本体に残りませんでした（書いた画数とあわせて確かめてください）。")
+      : n === 0 ? "接続中の筆跡が届かなかったので判定できません（接続中に書いたか確かめてください）。"
       : m === 0 ? "接続中に書いた筆跡は、ペン本体に残りませんでした（リアルタイムで送られるだけ）。"
       : m >= n ? "接続中に書いた筆跡も、ペン本体に残っていました。"
       : "接続中に書いた筆跡の一部だけがペン本体に残っていました。";
@@ -652,7 +655,8 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
     try { await savePending(); ui.phase = "done"; } catch (x) { ui.phase = "error"; ui.error = "保存できません（控えは残っています）: " + x.message; }
     refresh();
   }
-  else if (a === "diag1") diagStart();
+  else if (a === "diag1") diagStart(true);
+  else if (a === "diag1quiet") diagStart(false);
   else if (a === "diag2") diagFinish(false);
   else if (a === "diag2pick") diagFinish(true);
   else if (a === "drop") { if (confirm("このブラウザの控え（まだ保存していない受信分）を捨てますか。ペン本体のデータは残っています。")) { clearPending(); refresh(); } }
