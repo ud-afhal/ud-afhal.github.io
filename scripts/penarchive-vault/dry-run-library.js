@@ -86,6 +86,10 @@ async function main() {
   // 読み直すと鍵を聞く。パスフレーズで開いて、元と同じ
   await open();
   assert.equal(await page.isVisible("#unlockBox"), true);
+  assert.equal(await page.isVisible("#tokIn"), false, "鍵を聞く画面でトークンの欄が出ている");
+  await page.click("#unlockSwitch"); assert.equal(await page.isVisible("#tokIn"), true);
+  assert.equal(await page.evaluate(() => localStorage.getItem("pa.token")), "t", "トークンが保存されていない");
+  await open();
   t = Date.now();
   await page.fill("#vaultPass", PASS); await page.click("#unlockGo");
   await page.waitForSelector("#app:not([hidden])", { timeout: 120000 });
