@@ -147,13 +147,15 @@ h2 button.more-btn { vertical-align:middle; margin-left:4px; }
 </main>
 <div id="login" hidden>
   <h2>PenArchive</h2>
+  <div id="loginFields">
   <div class="row"><label class="mute">リポジトリ</label><input id="repoIn" placeholder="owner/repo" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
   <div class="row"><label class="mute">トークン（fine-grained・Contents: Read and write）</label><input id="tokIn" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
   <div class="row"><button class="primary" id="go">開く</button> <button id="switchCancel" hidden>やめる</button> <button class="link" id="tokClear" hidden>保存したトークンを消す</button> <span class="warn" id="loginErr"></span></div>
+  </div>
   <div id="unlockBox" hidden>
-    <p class="mute">このライブラリは暗号化してあります（試験的な機能）。パスフレーズか回復コードを入れてください。このページを閉じるまでメモリにだけ持ちます。</p>
+    <p class="mute"><span id="unlockRepo"></span> は暗号化してあります。パスフレーズか回復コードを入れてください（トークンは保存してあるので要りません）。パスフレーズはこのページを閉じるまでメモリにだけ持ちます。</p>
     <form id="unlockForm"><div class="row"><input id="vaultUser" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px" value="penarchive-vault"><input id="vaultPass" type="password" autocomplete="current-password" placeholder="パスフレーズ"></div>
-    <div class="row"><button class="primary" id="unlockGo" type="button">開く</button> <span class="warn" id="unlockErr"></span></div></form>
+    <div class="row"><button class="primary" id="unlockGo" type="button">開く</button> <button class="link" id="unlockSwitch" type="button">リポジトリ・トークンを替える</button> <span class="warn" id="unlockErr"></span></div></form>
   </div>
 </div>
 <div id="msg"></div>
@@ -1392,7 +1394,9 @@ async function start() {
   if (!conf.token) { $("#login").hidden = false; $("#repoIn").value = conf.repo; return; }
   try { await loadRecCache(); await loadAll(); $("#login").hidden = true; $("#app").hidden = false; render(); }
   catch (e) { $("#login").hidden = false; $("#app").hidden = true; $("#repoIn").value = conf.repo; $("#loginErr").textContent = e.locked ? "" : e.status === 401 ? "トークンが無効です" : e.status === 404 ? "リポジトリが見つかりません" : e.message;
-    $("#unlockBox").hidden = !e.locked; if (e.locked) setTimeout(() => $("#vaultPass").focus(), 0); }
+    // 鍵だけが要るときは、リポジトリ・トークンの欄を出さない（保存したトークンをそのまま使う）
+    $("#unlockBox").hidden = !e.locked; $("#loginFields").hidden = !!e.locked;
+    if (e.locked) { $("#unlockRepo").textContent = conf.repo; setTimeout(() => $("#vaultPass").focus(), 0); } }
 }
 $("#unlockGo").onclick = async () => {
   const pass = $("#vaultPass").value; $("#unlockErr").textContent = "確かめています…"; $("#unlockGo").disabled = true;
@@ -1405,11 +1409,12 @@ document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target?.i
 let switching = false;
 function showSwitch() {
   switching = true;
-  $("#app").hidden = true; $("#login").hidden = false; $("#unlockBox").hidden = true;
+  $("#app").hidden = true; $("#login").hidden = false; $("#unlockBox").hidden = true; $("#loginFields").hidden = false;
   $("#repoIn").value = conf.repo; $("#tokIn").value = ""; $("#loginErr").textContent = "";
   $("#switchCancel").hidden = false; $("#tokClear").hidden = !conf.token;
   setTimeout(() => $("#tokIn").focus(), 0);
 }
+$("#unlockSwitch").onclick = () => { showSwitch(); $("#switchCancel").hidden = true; };
 $("#switchCancel").onclick = () => { switching = false; $("#switchCancel").hidden = true; $("#tokClear").hidden = true; $("#login").hidden = true; $("#app").hidden = false; };
 $("#tokClear").onclick = () => { localStorage.removeItem("pa.token"); location.reload(); };
 $("#go").onclick = () => {
