@@ -124,15 +124,84 @@ async function main() {
   assert.equal(await page.isVisible("#app"), false);
   await page.fill("#vaultPass", PASS + "違う"); await page.click("#unlockGo");
   await page.waitForFunction(() => /違います/.test(document.querySelector("#unlockErr").textContent), null, { timeout: 30000 });
+  assert.equal(await page.isChecked("#vaultRemember"), true, "「この端末に鍵を保存する」が既定で入っていない");
+  await page.uncheck("#vaultRemember");
   await page.fill("#vaultPass", PASS); await page.click("#unlockGo");
   await page.waitForSelector("#app:not([hidden])", { timeout: 30000 });
   assert.equal(await page.evaluate(() => L.strokes.size), count);
   assert.equal(await page.evaluate(() => L.settings.digitMaxDistance), 0.31);
   await open();
+  assert.equal(await page.isVisible("#unlockBox"), true, "保存しないを選んだのに鍵を聞かれない");
   await page.fill("#vaultPass", recovery.toLowerCase()); await page.click("#unlockGo");
   await page.waitForSelector("#app:not([hidden])", { timeout: 30000 });
   assert.equal(await page.evaluate(() => L.strokes.size), count);
   step(`読み直すと鍵を聞き、パスフレーズでも回復コードでも同じ ${count} 画が読める`);
+
+  // ---- 4b. 鍵をこの端末に保存した: 読み直してもパスフレーズを聞かない。鍵は取り出せず、GitHub にも行かない ----
+  const logBefore = gh.log.length;
+  await open();
+  assert.equal(await page.isVisible("#app"), true, "保存した鍵で開かない");
+  assert.equal(await page.isVisible("#unlockBox"), false);
+  assert.equal(await page.evaluate(() => L.strokes.size), count);
+  assert.equal(await page.evaluate(() => vault.session.remembered), true);
+  const rec = await page.evaluate(() => new Promise((res, rej) => { const q = indexedDB.open("penarchive-vault-keys"); q.onerror = rej; q.onsuccess = () => {
+    const g = q.result.transaction("keys").objectStore("keys").get("o/r"); g.onsuccess = async () => { const r = g.result; let exported = "取り出せた";
+      try { await crypto.subtle.exportKey("raw", r.dataKey); } catch (e) { exported = e.name; }
+      res({ fields: Object.keys(r).sort(), keyId: r.keyId, extractable: [r.dataKey.extractable, r.nameKey.extractable], exported }); }; }; }));
+  assert.deepEqual(rec.fields, ["dataKey", "keyId", "nameKey", "saved"]);
+  assert.equal(rec.keyId, vf.keyId);
+  assert.deepEqual(rec.extractable, [false, false]);
+  assert.equal(rec.exported, "InvalidAccessError");
+  // 読み直しのあいだに GitHub へ送ったのは読み出し（GET）だけ
+  assert.ok(gh.log.slice(logBefore).every(x => !x.body), "鍵で開くときに GitHub へ何か送った");
+  // 開いたあとに書いたものも暗号文だけ（保存した鍵で暗号化できる）
+  w = await importStrokes(strokes(Date.UTC(2026, 11, 3, 1), 2));
+  for (const e of w.find(x => x.kind === "tree").body.tree.filter(e => typeof e.content === "string")) assert.ok(e.content.startsWith('{"penarchive-encrypted":1'), e.path);
+  // GitHub に送ったすべての本文に、鍵の手がかり（IndexedDB の名前・保存日など）が入っていない
+  assert.ok(gh.log.every(x => !JSON.stringify(x.body ?? "").includes("penarchive-vault-keys")));
+  const count2 = count + 2;
+  await open();
+  assert.equal(await page.isVisible("#app"), true);
+  assert.equal(await page.evaluate(() => L.strokes.size), count2);
+  step("この端末に鍵を保存すると、読み直してもパスフレーズを聞かない（鍵は取り出せない CryptoKey、GitHub へは暗号文だけ）");
+
+  // vault.json の鍵と違う鍵が置いてあれば使わずに消し、パスフレーズを聞く
+  await page.evaluate(() => new Promise(res => { const q = indexedDB.open("penarchive-vault-keys"); q.onsuccess = () => { const st = q.result.transaction("keys", "readwrite").objectStore("keys"); const g = st.get("o/r"); g.onsuccess = () => { st.put({ ...g.result, keyId: "0000000000000000" }, "o/r").onsuccess = res; }; }; }));
+  await open();
+  assert.equal(await page.isVisible("#unlockBox"), true, "違う鍵で開こうとした");
+  assert.equal(await page.evaluate(() => PenVault.rememberedInfo("o/r")), null, "違う鍵を消していない");
+  await page.fill("#vaultPass", PASS); await page.click("#unlockGo");
+  await page.waitForSelector("#app:not([hidden])", { timeout: 30000 });
+  // 保存したデータが消えた（Safari が消したときなど）ときもパスフレーズに戻る
+  await page.evaluate(() => new Promise(res => { const q = indexedDB.deleteDatabase("penarchive-vault-keys"); q.onsuccess = q.onerror = q.onblocked = res; }));
+  await open();
+  assert.equal(await page.isVisible("#unlockBox"), true, "鍵が消えたのにパスフレーズを聞かない");
+  await page.fill("#vaultPass", PASS); await page.click("#unlockGo");
+  await page.waitForSelector("#app:not([hidden])", { timeout: 30000 });
+  step("置いた鍵が vault.json と違う・消えたときは、パスフレーズを聞く");
+
+  // パスフレーズを変えても、保存した鍵はそのまま使える（主鍵は同じ）
+  await page.evaluate(() => { tab = "settings"; render(); });
+  const PASS2 = PASS + " その二";
+  await page.evaluate(() => document.querySelector("#rekeyForm").closest("details").open = true);
+  await page.fill("#rekeyOld", PASS); await page.fill("#rekeyNew1", PASS2); await page.fill("#rekeyNew2", PASS2);
+  await page.click("[data-vault-act=rekey]");
+  await page.waitForFunction(() => /パスフレーズを変えました/.test(document.querySelector("#msg").textContent), null, { timeout: 60000 });
+  await open();
+  assert.equal(await page.isVisible("#app"), true, "パスフレーズを変えたら保存した鍵で開かなくなった");
+  // 「この端末の鍵を消す」
+  await page.evaluate(() => { tab = "settings"; render(); });
+  await Promise.all([page.waitForEvent("load"), page.click("[data-vault-act=forget]")]);
+  await page.waitForFunction(() => !document.querySelector("#unlockBox").hidden || !document.querySelector("#app").hidden);
+  assert.equal(await page.isVisible("#unlockBox"), true, "鍵を消したのにパスフレーズを聞かない");
+  assert.equal(await page.evaluate(() => PenVault.rememberedInfo("o/r")), null);
+  await page.fill("#vaultPass", PASS); await page.click("#unlockGo");
+  await page.waitForFunction(() => /違います/.test(document.querySelector("#unlockErr").textContent), null, { timeout: 30000 });
+  await page.uncheck("#vaultRemember");
+  await page.fill("#vaultPass", PASS2); await page.click("#unlockGo");
+  await page.waitForSelector("#app:not([hidden])", { timeout: 30000 });
+  assert.equal(await page.evaluate(() => PenVault.rememberedInfo("o/r")), null);
+  step("パスフレーズを変えても保存した鍵は使え、「この端末の鍵を消す」で次からパスフレーズを聞く");
 
   // ---- 5. 鍵を閉じたまま書こうとしても書かない ----
   const n0 = gh.log.length;

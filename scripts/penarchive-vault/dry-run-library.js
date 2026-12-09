@@ -91,13 +91,14 @@ async function main() {
   assert.equal(await page.evaluate(() => localStorage.getItem("pa.token")), "t", "トークンが保存されていない");
   await open();
   t = Date.now();
+  await page.uncheck("#vaultRemember");   // ここでは毎回パスフレーズを聞かせて確かめる（保存は browser-check.js で確かめる）
   await page.fill("#vaultPass", PASS); await page.click("#unlockGo");
   await page.waitForSelector("#app:not([hidden])", { timeout: 120000 });
   console.log(`鍵を開けて読み直した（${Date.now() - t} ms）`);
   const re = await snapshot();
   for (const k of Object.keys(before)) assert.ok(re[k] === before[k], k + " が変わった");
   // 回復コードでも開ける
-  await open(); await page.fill("#vaultPass", recovery); await page.click("#unlockGo");
+  await open(); await page.uncheck("#vaultRemember"); await page.fill("#vaultPass", recovery); await page.click("#unlockGo");
   await page.waitForSelector("#app:not([hidden])", { timeout: 120000 });
   // 移したあとの保存も暗号化される
   await page.evaluate(async () => { staged.settings = { digitMaxDistance: 0.29 }; await save(); });
@@ -112,7 +113,7 @@ async function main() {
   await page.waitForSelector("[data-vault-act=hideCode]", { timeout: 60000 });
   const recovery2 = (await page.textContent("div[style*=monospace]")).trim();
   assert.notEqual(recovery2, recovery);
-  const tryUnlock = async secret => { await open(); await page.fill("#vaultPass", secret); await page.click("#unlockGo");
+  const tryUnlock = async secret => { await open(); await page.uncheck("#vaultRemember"); await page.fill("#vaultPass", secret); await page.click("#unlockGo");
     await page.waitForFunction(() => !document.querySelector("#app").hidden || /違います/.test(document.querySelector("#unlockErr").textContent), null, { timeout: 60000 });
     return page.isVisible("#app"); };
   assert.equal(await tryUnlock(PASS), false); assert.equal(await tryUnlock(recovery), false);
