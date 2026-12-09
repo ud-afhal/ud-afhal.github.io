@@ -153,8 +153,9 @@ h2 button.more-btn { vertical-align:middle; margin-left:4px; }
   <div class="row"><button class="primary" id="go">開く</button> <button id="switchCancel" hidden>やめる</button> <button class="link" id="tokClear" hidden>保存したトークンを消す</button> <span class="warn" id="loginErr"></span></div>
   </div>
   <div id="unlockBox" hidden>
-    <p class="mute"><span id="unlockRepo"></span> は暗号化してあります。パスフレーズか回復コードを入れてください（トークンは保存してあるので要りません）。パスフレーズはこのページを閉じるまでメモリにだけ持ちます。</p>
+    <p class="mute"><span id="unlockRepo"></span> は暗号化してあります。パスフレーズか回復コードを入れてください（トークンは保存してあるので要りません）。パスフレーズは保存しません。</p>
     <form id="unlockForm"><div class="row"><input id="vaultUser" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px" value="penarchive-vault"><input id="vaultPass" type="password" autocomplete="current-password" placeholder="パスフレーズ"></div>
+    <div class="row"><label><input type="checkbox" id="vaultRemember" checked> この端末に鍵を保存する（次からパスフレーズを聞かない）</label></div>
     <div class="row"><button class="primary" id="unlockGo" type="button">開く</button> <button class="link" id="unlockSwitch" type="button">リポジトリ・トークンを替える</button> <span class="warn" id="unlockErr"></span></div></form>
   </div>
 </div>
@@ -386,9 +387,10 @@ function applyOps(corrItems, pins0, settings, templates) {
   return pins;
 }
 // ---------- 暗号化（試験的。penarchive-vault.js） ----------
-// file: ライブラリの vault.json（なければ null = 暗号化していない、今までどおり）。session: 開いた鍵（メモリにだけ持つ）
+// file: ライブラリの vault.json（なければ null = 暗号化していない、今までどおり）。session: 開いた鍵（取り出せない CryptoKey）
+// remembered: この端末の IndexedDB に置いた鍵の情報（{ keyId, saved }。置いていなければ null）
 const V = window.PenVault;
-const vault = { file: null, session: null, sha: null };
+const vault = { file: null, session: null, sha: null, remembered: null };
 // ?vault=1 を付けて開くと、暗号化の欄を出す（iPad でも開発者ツールなしで立てられるように）
 try { if (new URLSearchParams(location.search).get("vault") === "1") localStorage.setItem("pa.vaultExperimental", "1"); } catch {}
 const vaultExperimental = () => { try { return localStorage.getItem("pa.vaultExperimental") === "1"; } catch { return false; } };
@@ -400,6 +402,10 @@ async function loadVault() {
     if (vault.session && vault.session.keyId !== file.keyId) vault.session = null;
     vault.file = file; vault.sha = f.sha;
   }
+  // この端末に置いた鍵があれば、それで開く（消えていたり vault.json の鍵と違ったりすれば、パスフレーズを聞く）
+  if (!vault.session) vault.session = await V.recallSession(conf.repo, vault.file);
+  vault.remembered = await V.rememberedInfo(conf.repo);
+  if (vault.remembered && vault.remembered.keyId !== vault.file.keyId) vault.remembered = null;
   if (!vault.session) { const e = new Error("ライブラリの鍵が開いていません"); e.locked = true; throw e; }
 }
 
@@ -862,9 +868,13 @@ function viewVault() {
     h += `<p>このライブラリは暗号化してあります（鍵 ${esc(vault.file.keyId)}・${esc(vault.file.created)} から）。これから書くファイルはすべて暗号化します。`
       + (vault.file.requireEncrypted ? "" : "すでにある平文のファイルは、まだそのままです（移行はこのページではまだできません）。") + `</p>`;
     h += `<p class="mute">iPad のアプリは暗号化したファイルを読めません。</p>`;
-    h += `<div class="bar"><button data-vault-act="lock">鍵を閉じる</button></div>`;
+    h += vault.remembered
+      ? `<p class="mute">この端末に鍵を保存しています（${esc(vault.remembered.saved.slice(0, 10))} から）。ページを開くたびのパスフレーズは要りません。鍵は取り出せない形（WebCrypto の CryptoKey）でこのブラウザの中にだけあり、GitHub には送りません。</p>`
+        + `<div class="bar"><button data-vault-act="forget">この端末の鍵を消す</button> <span class="mute">次からパスフレーズを聞きます</span></div>`
+      : `<p class="mute">この端末には鍵を保存していません（ページを開くたびにパスフレーズを聞きます）。</p>`
+        + `<div class="bar"><button data-vault-act="remember">この端末に鍵を保存する</button> <button data-vault-act="lock">鍵を閉じる</button></div>`;
     h += `<details style="margin-top:14px"><summary class="mute">パスフレーズを変える・回復コードを作り直す</summary><form id="rekeyForm">`
-      + `<p class="mute">中身は暗号化し直しません（鍵を包み直すだけ）。漏れた疑いがあるときは、これでは足りません（Git の履歴に古い vault.json が残るため。設計メモ §7）。</p>`
+      + `<p class="mute">中身は暗号化し直しません（鍵を包み直すだけ）。漏れた疑いがあるときは、これでは足りません（Git の履歴に古い vault.json が残るため。設計メモ §7）。ほかの端末に保存した鍵も、そのまま使えます（止めるには、その端末で「この端末の鍵を消す」）。</p>`
       + `<input autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px" value="penarchive-vault">`
       + `<div class="row" style="margin:8px 0"><input id="rekeyOld" type="password" autocomplete="current-password" placeholder="いまのパスフレーズか回復コード" size="32"></div>`
       + `<div class="row" style="margin:8px 0"><input id="rekeyNew1" type="password" autocomplete="new-password" placeholder="新しいパスフレーズ（変えないなら空）" size="32"></div>`
@@ -952,6 +962,12 @@ document.addEventListener("click", async e => {
   const a = b.dataset.vaultAct;
   if (a === "hideCode") { vaultShown = null; render(); }
   else if (a === "lock") { vault.session = null; location.reload(); }
+  else if (a === "forget") { b.disabled = true; await V.forgetSession(conf.repo); vault.session = null; location.reload(); }
+  else if (a === "remember") {
+    try { await V.rememberSession(conf.repo, vault.session); vault.remembered = await V.rememberedInfo(conf.repo); toast("この端末に鍵を保存しました", 4000); }
+    catch (x) { toast("保存できません: " + x.message, 6000); }
+    render();
+  }
   else if (a === "rekey") {
     const old = $("#rekeyOld").value, p1 = $("#rekeyNew1").value, p2 = $("#rekeyNew2").value, rec = $("#rekeyRecovery").checked;
     if (p1 !== p2) return toast("2 つのパスフレーズが違います");
@@ -1400,7 +1416,11 @@ async function start() {
 }
 $("#unlockGo").onclick = async () => {
   const pass = $("#vaultPass").value; $("#unlockErr").textContent = "確かめています…"; $("#unlockGo").disabled = true;
-  try { vault.session = await V.unlock(vault.file, pass); $("#vaultPass").value = ""; $("#unlockErr").textContent = ""; $("#unlockBox").hidden = true; await start(); }
+  try {
+    vault.session = await V.unlock(vault.file, pass); $("#vaultPass").value = ""; $("#unlockErr").textContent = "";
+    if ($("#vaultRemember").checked) { try { await V.rememberSession(conf.repo, vault.session); } catch (x) { console.warn(x); toast("この端末には鍵を保存できませんでした（次もパスフレーズを聞きます）", 6000); } }
+    $("#unlockBox").hidden = true; await start();
+  }
   catch (e) { $("#unlockErr").textContent = e.message; }
   finally { $("#unlockGo").disabled = false; }
 };

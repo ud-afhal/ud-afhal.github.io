@@ -3,7 +3,8 @@
 // 設計は scripts/penarchive-vault/DESIGN.md。要点:
 // - ライブラリの直下に vault.json（平文）があるときだけ働く。ないときは何もしない（今までと同じ動作）。
 // - 鍵: 32 バイトの乱数（主鍵）を作り、パスフレーズ（と回復コード）から PBKDF2-SHA256 で作った鍵で包んで vault.json に置く。
-//   主鍵から HKDF で、中身を暗号化する AES-256-GCM の鍵を作る。パスフレーズも主鍵もどこにも保存しない（メモリにだけ持つ）。
+//   主鍵から HKDF で、中身を暗号化する AES-256-GCM の鍵を作る。パスフレーズと主鍵はどこにも保存しない（メモリにだけ持つ）。
+//   求めがあれば、HKDF で作った鍵（取り出せない CryptoKey）をこの端末の IndexedDB に置き、次からパスフレーズを聞かない（rememberSession）。
 // - 各ファイルは「封筒」（1 行の JSON）にして置く。付加データ（AAD）にライブラリでのパスを入れるので、
 //   別のパスへ移したり入れ替えたりしたファイルは復号できない。
 // - GitHub に書く直前（guardWrite）で、木（tree）に入れる中身をすべて暗号化し、コミットのメッセージを中立のものにする。
@@ -170,6 +171,58 @@ async function rewrap(file, secret, { passphrase = null, recovery = false, itera
     }
     return { file: { ...f, slots }, recoveryCode };
   } finally { master.fill(0); }
+}
+
+// ---------- この端末に鍵を置く（IndexedDB） ----------
+// 置くのは sessionFrom で作った CryptoKey（extractable: false）だけ。パスフレーズ・主鍵・鍵のバイト列は置かない。
+// CryptoKey は構造化複製で IndexedDB に入るが、exportKey では取り出せない（このページの中で使えるだけ）。
+// 脅威モデル（DESIGN.md §2）: GitHub 側から中身が漏れないことを守る。この端末そのもの（盗まれた・乗っ取られた）は守らない。
+const KEYSTORE_DB = "penarchive-vault-keys", KEYSTORE = "keys";
+const repoKey = repo => String(repo || "").trim().toLowerCase();
+function keystore(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const idb = globalThis.indexedDB;
+    if (!idb) return reject(new VaultError("no-store", "この端末には鍵を置けません（IndexedDB がない）"));
+    const rq = idb.open(KEYSTORE_DB, 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore(KEYSTORE);
+    rq.onerror = () => reject(rq.error);
+    rq.onsuccess = () => {
+      const db = rq.result;
+      try {
+        const tx = db.transaction(KEYSTORE, mode), r = fn(tx.objectStore(KEYSTORE));
+        tx.oncomplete = () => { db.close(); resolve(r && "result" in r ? r.result : undefined); };
+        tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+      } catch (e) { db.close(); reject(e); }
+    };
+  });
+}
+const usableKey = (k, alg, uses) => typeof CryptoKey !== "undefined" && k instanceof CryptoKey && k.extractable === false
+  && k.algorithm?.name === alg && uses.every(u => k.usages.includes(u));
+/** 開いた鍵をこの端末に置く。repo ごとに 1 つ。置けなければ投げる（呼ぶ側は無視してよい） */
+async function rememberSession(repo, session) {
+  if (!session || !usableKey(session.dataKey, "AES-GCM", ["encrypt", "decrypt"]) || !usableKey(session.nameKey, "HMAC", ["sign"]))
+    throw new VaultError("format", "置ける鍵ではありません");
+  const rec = { keyId: session.keyId, dataKey: session.dataKey, nameKey: session.nameKey, saved: new Date().toISOString() };
+  await keystore("readwrite", s => s.put(rec, repoKey(repo)));
+}
+/** この端末に置いた鍵の情報（{ keyId, saved }）。なければ null */
+async function rememberedInfo(repo) {
+  try { const r = await keystore("readonly", s => s.get(repoKey(repo))); return r ? { keyId: r.keyId, saved: r.saved } : null; } catch { return null; }
+}
+/** この端末に置いた鍵で開く。ない・vault.json の鍵と違う・使えないときは null（そのときはパスフレーズを聞く） */
+async function recallSession(repo, file) {
+  let r;
+  try { r = await keystore("readonly", s => s.get(repoKey(repo))); } catch { return null; }
+  if (!r) return null;
+  const f = parseVaultFile(file);
+  if (r.keyId !== f.keyId || !usableKey(r.dataKey, "AES-GCM", ["encrypt", "decrypt"]) || !usableKey(r.nameKey, "HMAC", ["sign"])) {
+    await forgetSession(repo); return null;
+  }
+  return Object.freeze({ keyId: f.keyId, dataKey: r.dataKey, nameKey: r.nameKey, requireEncrypted: f.requireEncrypted === true, remembered: true });
+}
+/** この端末に置いた鍵を消す */
+async function forgetSession(repo) {
+  try { await keystore("readwrite", s => s.delete(repoKey(repo))); } catch {}
 }
 
 // ---------- 封筒（1 ファイル） ----------
@@ -353,7 +406,7 @@ async function copyEncrypted({ files, call, passphrase, branch = "main", iterati
 const api = {
   VAULT_FILE, FORMAT, VERSION, DEFAULT_ITERATIONS, MIN_ITERATIONS, MIN_PASSPHRASE, NEUTRAL_MESSAGE, VaultError,
   createVault, parseVaultFile, unlock, rewrap, seal, open, readText, readBytes, guardWrite,
-  isEnvelopeText, isEnvelopeBytes, newRecoveryCode, normRecovery, normPassphrase, planMigration, buildMigrationTree, copyEncrypted,
+  isEnvelopeText, isEnvelopeBytes, rememberSession, recallSession, rememberedInfo, forgetSession, newRecoveryCode, normRecovery, normPassphrase, planMigration, buildMigrationTree, copyEncrypted,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenVault = api;
