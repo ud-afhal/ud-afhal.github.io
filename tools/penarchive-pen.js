@@ -6,9 +6,9 @@
 //
 // 安全のための決まり:
 // - Web Bluetooth のないブラウザ（iPad の Safari など）では何も表示しない。失敗してもページの他の機能には触らない。
-// - 取り込みではペン本体のデータを消さない（転送は「残す」指定で頼む）。
-//   消すのは「ペンを空にする」を押したときだけ。そのときも、ノートごとに受け取り直し、そのノートの筆跡が
-//   すべて GitHub の main にあると確かめた直後に、そのノートだけを消す（まだない筆跡が 1 画でもあれば残す）。
+// - 転送は「残す」指定で頼む。ペンから消すのは、取り込んだあと（「取り込んだらペンから消す」が入のとき）と
+//   「ペンを空にする」を押したときだけ。どちらも、GitHub から読み直してそのノートの画がすべて保存されていると
+//   確かめてから、そのノートだけを消す（確かめられない画が 1 画でもあれば残す）。消している間は「書かないで」と出す。
 // - 書き込むのは raw/<YYYYMMDD>-<連番>.json（アプリと同じ形式）と、それに合わせた manifest・レポートだけ。
 //   すでにある Stroke（同じ ID、またはリアルタイムとオフラインで二重に届いたもの）は加えないので、何度取り込んでも壊れない。
 // - PIN は、誤りの残りが少ないときは送らない（誤りが続くとペンが初期化され、データが消えるため）。
@@ -349,7 +349,7 @@ class PenLink {
     const d = info.slice(4);
     const total = u32(d, 4), count = u32(d, 0);
     this.log(`ノート ${nt.section}.${nt.owner}.${nt.note}: ${count} 画`);
-    if (count === 0 || total === 0) return { strokes: got, count, complete };
+    if (count === 0 || total === 0) return { strokes: got, count, total, complete };
     let recv = 0;
     for (;;) {
       const q = await this.wait(x => x[0] === CMD.REQ2_OFFLINE_DATA, WATCHDOG_MS);
@@ -366,7 +366,21 @@ class PenLink {
       onPct?.(end ? 100 : Math.min(99, Math.round(recv * 100 / total)), got.length);
       if (end) break;
     }
-    return { strokes: got, count, complete };
+    return { strokes: got, count, total, complete };
+  }
+  /** ノートの画数と大きさだけを聞く（転送を頼み、最初の区切りで止める）。消す直前に、書き足されていないかを確かめる */
+  async peekNote(nt) {
+    this.send(req.offlineData(nt.section, nt.owner, nt.note));
+    const info = await this.wait(q => q[0] === CMD.RES1_OFFLINE_DATA_INFO, WATCHDOG_MS);
+    if (info[1] !== 0) throw new Error("ペンからノートの情報を読めませんでした");
+    const d = info.slice(4), count = u32(d, 0), total = u32(d, 4);
+    if (count > 0 && total > 0) {
+      const q = await this.wait(x => x[0] === CMD.REQ2_OFFLINE_DATA, WATCHDOG_MS);
+      const h = parseOfflineHeader(q.slice(3, 3 + OFFLINE_HEADER));
+      this.send(req.ack(h.packetId, true, false));   // ここで止める
+      await new Promise(r => setTimeout(r, 300));
+    }
+    return { count, total };
   }
   /** ペンに残っている筆跡をすべて受け取る（ペン側は消さない）。途中で失敗しても、それまでの分を返す */
   async fetchOffline(progress) {
@@ -381,7 +395,7 @@ class PenLink {
         const base = got.length;
         const r = await this.fetchNote(nt, (pct, n) => progress?.({ note: i + 1, notes: list.length, pct, strokes: base + n }));
         got.push(...r.strokes);
-        notes.push(nt);
+        notes.push({ ...nt, count: r.count, total: r.total, complete: r.complete, strokes: r.strokes });
         await new Promise(r => setTimeout(r, 300));
       }
     } catch (e) { error = e; }
@@ -556,12 +570,15 @@ function view() {
   else if (ui.known) h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button> <button data-pen-act="importKnown" ${busy ? "disabled" : ""}>前のペン（${escH(ui.known.name || "名前なし")}）で試す</button>`;
   else h += `<button class="primary" data-pen-act="import" ${busy ? "disabled" : ""}>ペンを選んで取り込む</button>`;
   if (busy && ui.link && !live.link) h += ` <button data-pen-act="stop">中止</button>`;
+  h += ` <label class="mute" style="font-size:14px;white-space:nowrap"><input type="checkbox" data-pen-autodel ${autoDelete() ? "checked" : ""} ${busy ? "disabled" : ""}> 取り込んだらペンから消す</label>`;
   if (pend && !busy) h += ` <button data-pen-act="retry">控えの ${pend.strokes.length} 画を保存し直す</button> <button class="danger" data-pen-act="drop">控えを捨てる</button>`;
   h += `</div>`;
   const s = ui.link?.setting;
   if (s && busy && !live.link) h += `<p class="mute">電池 ${s.battery}%${s.charging ? "（充電中）" : ""}・ペンのメモリ ${s.memoryUsed}% 使用</p>`;
-  const label = { connecting: "ペンにつないでいます…", pin: "PIN を入れてください", fetching: "受信中…", saving: "保存中…", clearing: "ノートごとに、取り込み済みか確かめてから消しています…" }[ui.phase];
-  if (label) h += `<p><b>${label}</b></p>`;
+  const label = { connecting: "ペンにつないでいます…", pin: "PIN を入れてください", fetching: "受信中…", saving: "保存中…", clearing: "保存を確かめて、ペンから消しています…" }[ui.phase];
+  if (ui.phase === "clearing") h += `<div class="status" style="background:#d33;color:#fff;font-size:20px;font-weight:700;padding:14px 16px">ペンで書かないでください（ペンから消しています）</div>`;
+  else if (label) h += `<p><b>${label}</b></p>`;
+  if (ui.cleared && !busy) h += `<div class="status" style="background:#2a7;color:#fff;font-weight:700">${ui.cleared.deleted.length ? "消し終わりました。" : ""}書いて大丈夫です。</div>`;
   if ((ui.phase === "fetching" || ui.phase === "clearing") && ui.progress) { const p = ui.progress; h += `<p>ノート ${p.note} / ${p.notes}・${p.pct}%・${p.strokes} 画</p><progress max="100" value="${p.pct}" style="width:100%"></progress>`; }
   if (ui.phase === "pin" && ui.pinAsk) {
     const a = ui.pinAsk;
@@ -636,7 +653,9 @@ async function runImport(known = null) {
     await authorize(link, s);
     ui.phase = "fetching"; refresh();
     const got = await link.fetchOffline(p => { ui.progress = p; refresh(); });
-    link.disconnect();
+    // 取り込んだら消すときは、保存して確かめるまでつないだままにする（つないでいても、書いたものはペン本体に残る）
+    const del = autoDelete() && got.notes.length > 0;
+    if (!del) link.disconnect();
     if (got.error) log("受信が途中で止まりました: " + got.error.message);
     log(`受け取った筆跡: ${got.strokes.length} 画`);
     if (got.strokes.length) {
@@ -645,6 +664,12 @@ async function runImport(known = null) {
       await savePending();
     } else ui.result = { received: 0, duplicates: 0, added: 0, message: got.error ? "" : "" };
     if (got.error) ui.error = `受信が途中で止まりました（受け取った分は保存しました）: ${got.error.message}。もう一度取り込めば続きを受け取れます。`;
+    if (del) {
+      ui.phase = "clearing"; ui.progress = null; refresh();
+      try { ui.cleared = await deleteImported(link, got.notes); }
+      catch (e) { ui.error = (ui.error ? ui.error + " " : "") + `取り込んだ分は保存しましたが、ペンからは消していません（${describeError(e)}）。`; log("消去を中断: " + describeError(e)); }
+      link.disconnect();
+    }
     ui.phase = "done";
   } catch (e) {
     link.disconnect();
@@ -654,6 +679,32 @@ async function runImport(known = null) {
       : e?.name === "NotFoundError" ? "ペンが選ばれませんでした。一覧に出ないときは、ペン先を押してペンを起こし、iPad のアプリなどほかの機器につながっていないかを確かめてください。" : describeError(e);
     log("中断: " + ui.error);
   } finally { running = false; ui.link = null; ui.pinAsk = null; refresh(); findKnown(); }
+}
+
+// ---------- 取り込んだらペンから消す ----------
+// 取り込みのあと、GitHub から読み直して、受け取ったノートの画がすべて保存されていると確かめてから、そのノートを消す。
+// 消す直前に、そのノートの画数と大きさを聞き直し、受け取ったときと違えば（取り込み中に書き足された）消さずに残す。
+const AUTO_DELETE_KEY = "pa.pen.autoDelete";
+const autoDelete = () => { try { return localStorage.getItem(AUTO_DELETE_KEY) !== "0"; } catch { return false; } };
+async function deleteImported(link, notes) {
+  const deleted = [], kept = [];
+  await host.loadAll(true);   // GitHub の main を読み直す（暗号化したライブラリなら復号して）
+  const { L } = host;
+  const rawNames = [...L.files.keys()].filter(p => /^raw\/[^/]+\.json$/.test(p)).map(p => p.slice(4, -5));
+  const timeZone = (L.rawList || []).find(x => x?.timeZone)?.timeZone || "Asia/Tokyo";
+  for (const nt of notes) {
+    const id = `${nt.section}.${nt.owner}.${nt.note}`;
+    if (!nt.complete) { kept.push({ id, why: "受信が欠けた" }); continue; }
+    const dry = ingest(nt.strokes, L.rawList || [], rawNames, { now: Date.now(), timeZone });
+    if (dry.added > 0) { kept.push({ id, why: `保存を確かめられない ${dry.added} 画` }); log(`ノート ${id}: 保存を確かめられない ${dry.added} 画があるので残します`); continue; }
+    const now = await link.peekNote(nt);
+    if (now.count !== nt.count || now.total !== nt.total) { kept.push({ id, why: "取り込み中に書き足された" }); log(`ノート ${id}: 取り込み中に書き足されたので残します（${nt.count} → ${now.count} 画）`); continue; }
+    const gone = await link.deleteNotes(nt.section, nt.owner, [nt.note]);
+    deleted.push({ id, strokes: nt.strokes.length });
+    log(`ノート ${id}: 保存を確かめたので消しました（ペンの返事: ${gone.length ? gone.join(", ") : "番号なし"}）`);
+    await new Promise(r => setTimeout(r, 300));
+  }
+  return { deleted, kept };
 }
 
 /** ペンを空にする: ノートごとに受け取り直し、すべての画が GitHub の main にあれば、すぐそのノートを消す */
@@ -790,6 +841,9 @@ if (typeof document !== "undefined") document.addEventListener("click", async e 
     refresh();
   }
   else if (a === "drop") { if (confirm("このブラウザの控え（まだ保存していない受信分）を捨てますか。ペン本体のデータは残っています。")) { clearPending(); refresh(); } }
+});
+if (typeof document !== "undefined") document.addEventListener("change", e => {
+  if (e.target?.matches?.("input[data-pen-autodel]")) { try { localStorage.setItem(AUTO_DELETE_KEY, e.target.checked ? "1" : "0"); } catch {} }
 });
 // 画面を書き換えても「ペンを空にする」の欄の開閉を保つ
 if (typeof document !== "undefined") document.addEventListener("toggle", e => { if (e.target?.matches?.("details[data-pen-clear]")) ui.clearAsk = e.target.open; }, true);
