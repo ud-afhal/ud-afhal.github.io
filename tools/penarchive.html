@@ -111,6 +111,16 @@ details.more > summary::before { content:"▸ "; } details.more[open] > summary:
 .status { background:var(--card); border-radius:10px; padding:8px 12px; margin-bottom:6px; }
 .status .row1 { display:flex; justify-content:space-between; align-items:center; gap:6px; }
 .status .row1 .link { padding-left:0; }
+.paper { background:var(--card); border-radius:12px; padding:14px 16px; margin:0 0 12px; max-width:860px; }
+.paper .ttl { font-weight:600; overflow-wrap:anywhere; }
+.paper .meta { font-size:13px; margin-top:2px; }
+.paper .meta .ink { color:var(--acc); margin-left:10px; }
+.paper .acts { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; margin-top:10px; }
+.paper .acts .grow { flex:1; }
+.paper.reg { margin-top:22px; display:flex; flex-direction:column; gap:10px; }
+.paper.reg .acts { margin-top:0; }
+.paper .fields { display:flex; flex-wrap:wrap; gap:8px; }
+.paper .fields input { flex:1 1 240px; }
 .sym { display:inline-block; min-width:1.4em; padding:0 5px; margin-right:6px; border:1px solid var(--line); border-radius:6px; font-weight:600; background:var(--card); text-align:center; text-transform:none; letter-spacing:0; }
 button.more-btn { font-size:18px; line-height:1; padding:2px 8px; min-height:0; color:var(--mute); }
 h2 button.more-btn { vertical-align:middle; margin-left:4px; }
@@ -582,6 +592,7 @@ function renderTree() {
     }
   }
   $("#tree").innerHTML = h;
+  $("#tree").hidden = tab === "papers";   // 論文はノートと関係がないので、一覧を出さずに幅を使う
 }
 
 async function render() {
@@ -852,28 +863,25 @@ function viewPapers() {
   const docs = L.docs?.documents || [];
   const copies = L.res ? DOC.inkCopies(L.docs, L.res.items) : [];
   const stray = L.res ? DOC.unregisteredInk(L.docs, L.res.items) : 0;
-  let h = `<h2>論文 <span class="mute" style="font-size:13px;font-weight:400">残りのコード ${DOC.remainingCodePages(L.docs)} ページ</span></h2>`;
+  const left = DOC.remainingCodePages(L.docs);
+  let h = `<h2>論文</h2>`;
   if (docBusy) h += `<p class="mute">${esc(docBusy)}</p>`;
   if (stray) h += `<p class="warn">どの論文にも当たらない紙の線が ${stray} 画あります</p>`;
-  if (!docs.length) h += `<p class="mute">まだありません</p>`;
-  else {
-    h += `<table><tr><th>題名</th><th>ページ</th><th>写し</th><th>書き込み</th><th></th></tr>`;
-    for (const d of docs) {
-      const mine = copies.filter(c => c.document.id === d.id);
-      const inked = new Set(mine.flatMap(c => c.pages.filter(p => p.lines.length).map(p => p.page.src)));
-      h += `<tr><td>${esc(d.title)}<div class="mute" style="font-size:12px">${esc(fmtTime(new Date(d.created)))}・${d.scale === 1 ? "用紙いっぱい" : Math.round(d.scale * 100) + "%"}</div></td><td>${d.printings.at(-1)?.pages.length ?? 0}</td><td>${d.printings.length}</td>`;
-      h += `<td>${inked.size ? `${[...inked].sort((a, b) => a - b).join(", ")} ページ` : `<span class="mute">なし</span>`}</td><td style="white-space:nowrap">`;
-      h += `<button data-doc-print="${esc(d.id)}">印刷用 PDF</button> `;
-      for (const c of mine) h += `<button data-doc-ink="${esc(d.id)}|${c.printing}" title="${esc(c.fileName)}">書き込み入り${d.printings.length > 1 ? `（写し ${c.printing + 1}）` : ""}</button> <button class="link" data-doc-ink="${esc(d.id)}|${c.printing}|goodnotes">.goodnotes</button> `;
-      h += `<button class="link" data-doc-fresh="${esc(d.id)}" title="新しいコードで別の写しを刷る">白紙から別の写し</button></td></tr>`;
-    }
-    h += `</table>`;
+  if (left < NC.CAPACITY * 0.2) h += `<p class="warn">残りのコードは ${left} ページです</p>`;   // 2 割を切ったら知らせる（paper-spec §2.3）
+  // 1 本 1 枚のカード: 題名、要点の 1 行、操作の 1 行
+  for (const d of docs) {
+    const mine = copies.filter(c => c.document.id === d.id);
+    const inked = [...new Set(mine.flatMap(c => c.pages.filter(p => p.lines.length).map(p => p.page.src)))].sort((a, b) => a - b);
+    const meta = [`${d.printings.at(-1)?.pages.length ?? 0} ページ`, d.printings.length > 1 ? `写し ${d.printings.length}` : "", d.scale === 1 ? "" : Math.round(d.scale * 100) + "%", fmtTime(new Date(d.created)).slice(0, 10)].filter(Boolean).join("・");
+    h += `<div class="paper"><div class="ttl">${esc(d.title)}</div><div class="mute meta">${esc(meta)}${inked.length ? `<span class="ink">書き込み ${inked.join(", ")} ページ</span>` : ""}</div><div class="acts">`;
+    h += `<button data-doc-print="${esc(d.id)}">印刷用 PDF</button>`;
+    for (const c of mine) h += `<button data-doc-ink="${esc(d.id)}|${c.printing}" title="${esc(c.fileName)}">書き込み入り${d.printings.length > 1 ? `（写し ${c.printing + 1}）` : ""}</button><button class="link" data-doc-ink="${esc(d.id)}|${c.printing}|goodnotes">.goodnotes</button>`;
+    h += `<span class="grow"></span><button class="link" data-doc-fresh="${esc(d.id)}" title="新しいコードで別の写しを刷る">白紙から別の写し</button></div></div>`;
   }
-  h += `<h3 style="margin-top:22px">論文を登録する</h3><div class="row"><input type="file" id="docFile" accept="application/pdf"></div>`;
-  h += `<div class="row"><label>題名</label><input id="docTitle" size="30"></div>`;
-  h += `<div class="row"><label>大きさ</label><select id="docScale"><option value="1">用紙いっぱい</option><option value="0.85">85%（余白に書き込む）</option></select> <label>マーク</label><select id="docMarks"><option value="">極小（作業用紙と同じ）</option><option value="full">公式と同じ</option></select></div>`;
-  h += `<div class="row"><button class="primary" data-doc-register>登録して印刷用 PDF を作る</button></div>`;
-  h += `<p class="mute">白黒・倍率 100% で印刷します。登録すると、原本と documents.json をすぐに保存します。</p>`;
+  h += `<div class="paper reg"><div class="ttl">登録</div>`;
+  h += `<input type="file" id="docFile" accept="application/pdf">`;
+  h += `<div class="fields"><input id="docTitle" placeholder="題名"><select id="docScale"><option value="1">用紙いっぱい</option><option value="0.85">85%（余白に書き込む）</option></select></div>`;
+  h += `<div class="acts"><button class="primary" data-doc-register>登録して印刷用 PDF を作る</button><span class="mute">白黒・倍率 100% で印刷</span></div></div>`;
   return h;
 }
 async function docAction(label, fn) {
@@ -915,7 +923,7 @@ document.addEventListener("click", e => {
   if ("docRegister" in d) {
     const file = $("#docFile").files?.[0], title = $("#docTitle").value.trim();
     if (!file) return toast("PDF を選んでください"); if (!title) return toast("題名を入れてください");
-    const scale = +$("#docScale").value, marks = $("#docMarks").value || undefined;
+    const scale = +$("#docScale").value, marks = undefined;   // マークは常に極小（paper-spec §3。画面では選ばせない）
     return docAction("登録しています", async () => {
       const orig = new Uint8Array(await file.arrayBuffer());
       const res = await commitDocs(async docs => {
