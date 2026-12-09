@@ -12,6 +12,7 @@ const crypto = require("node:crypto");
 const assert = require("node:assert/strict");
 let playwright;
 try { playwright = require("playwright"); } catch { try { playwright = require(require("node:child_process").execSync("npm root -g").toString().trim() + "/playwright"); } catch { console.log("playwright がないので飛ばします"); process.exit(0); } }
+const CHROME = process.env.CHROME || (fs.existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : undefined);
 
 const TOOLS = path.join(__dirname, "..", "..", "tools");
 const MARK = 12.345;   // 合成の筆跡の座標（平文が漏れていないかをこの値で探す）
@@ -69,7 +70,7 @@ async function main() {
   const server = await serve();
   const origin = `http://127.0.0.1:${server.address().port}`;
   const gh = fakeGitHub({ "README.md": "合成のライブラリ（試験用）\n" });
-  const browser = await playwright.chromium.launch({ executablePath: process.env.CHROME || (fs.existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : undefined) });
+  const browser = await playwright.chromium.launch({ executablePath: CHROME });
   const ctx = await browser.newContext();
   await ctx.addInitScript(() => { if (!localStorage.getItem("pa.repo")) { localStorage.setItem("pa.repo", "o/r"); localStorage.setItem("pa.token", "test-token"); } });
   await ctx.route("https://api.github.com/**", async route => {
@@ -112,7 +113,7 @@ async function main() {
   await page.evaluate(() => { localStorage.setItem("pa.vaultExperimental", "1"); tab = "settings"; render(); });
   await page.fill("#vaultNew1", PASS); await page.fill("#vaultNew2", PASS); await page.check("#vaultAgree");
   await page.click("[data-vault-act=create]");
-  await page.waitForSelector("text=回復コード");
+  await page.waitForSelector("[data-vault-act=hideCode]", { timeout: 60000 });
   const recovery = (await page.textContent("div[style*=monospace]")).trim();
   assert.match(recovery, /^([0-9A-Z]{4}-){7}[0-9A-Z]{4}$/);
   const vf = JSON.parse(gh.files().get("vault.json").toString());
@@ -173,4 +174,5 @@ async function main() {
   await browser.close(); server.close();
   console.log("ok");
 }
-main().catch(e => { console.error(e); process.exit(1); });
+module.exports = { fakeGitHub, serve, playwright, CHROME };
+if (require.main === module) main().catch(e => { console.error(e); process.exit(1); });
