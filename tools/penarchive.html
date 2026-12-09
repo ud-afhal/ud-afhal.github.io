@@ -18,6 +18,7 @@
   config/digit-templates.json）と、そこから作った manifest・レポートを 1 つのコミットで書く。raw は読むだけ（追記のみの決まり）。
   PDF・.goodnotes はこのページで作って受け取る（render.js。リポジトリには置かない）。論文の紙は documents.js・ncode.js・vendor/pdf-lib.min.js。
   これらのスクリプトを同じフォルダに置く。論文の登録・刷り直しは documents.json と原本をすぐにコミットする。
+  暗号化（試験的・既定ではオフ）は vault.js。ライブラリに vault.json があるときだけ働く（scripts/penarchive-vault/DESIGN.md）。
 -->
 <style>
 /* iPad のアプリ（SwiftUI の標準の見た目）に近づける。読みやすさと押しやすさを優先する。単体でも開けるように中に書く */
@@ -149,6 +150,11 @@ h2 button.more-btn { vertical-align:middle; margin-left:4px; }
   <div class="row"><label class="mute">リポジトリ</label><input id="repoIn" placeholder="owner/repo" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
   <div class="row"><label class="mute">トークン（fine-grained・Contents: Read and write）</label><input id="tokIn" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
   <div class="row"><button class="primary" id="go">開く</button> <span class="warn" id="loginErr"></span></div>
+  <div id="unlockBox" hidden>
+    <p class="mute">このライブラリは暗号化してあります（試験的な機能）。パスフレーズか回復コードを入れてください。このページを閉じるまでメモリにだけ持ちます。</p>
+    <div class="row"><input id="vaultPass" type="password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="パスフレーズ"></div>
+    <div class="row"><button class="primary" id="unlockGo">開く</button> <span class="warn" id="unlockErr"></span></div>
+  </div>
 </div>
 <div id="msg"></div>
 <div id="menu"></div>
@@ -158,6 +164,7 @@ h2 button.more-btn { vertical-align:middle; margin-left:4px; }
 <script src="penarchive-ncode.js"></script>
 <script src="penarchive-documents.js"></script>
 <script src="penarchive-pen.js"></script>
+<script src="penarchive-vault.js"></script>
 <script>
 "use strict";
 // ---------- 設定 ----------
@@ -180,7 +187,13 @@ const enc = s => encodeURIComponent(s);
 const pathUrl = p => p.split("/").map(enc).join("/");
 
 // ---------- GitHub ----------
+// 暗号化したライブラリ（vault.json があるとき）では、書き込みの直前に中身を暗号化する（penarchive-vault.js の guardWrite）。
+// ないときは何もしない。ペン（penarchive-pen.js）の保存もこの api を通る。
 async function api(path, opts = {}) {
+  if (vault.file) opts = await V.guardWrite(vault, path, opts);
+  return apiRaw(path, opts);
+}
+async function apiRaw(path, opts = {}) {
   const r = await fetch("https://api.github.com" + path, {
     ...opts, cache: "no-store",
     headers: { "Authorization": "Bearer " + conf.token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(opts.headers || {}) },
@@ -212,12 +225,15 @@ const blobCache = (() => {
     async put(k, v) { mem.set(k, v); const db = await dbp; if (!db) return; try { db.transaction("blobs", "readwrite").objectStore("blobs").put(v, k); } catch {} },
   };
 })();
-async function blobText(sha) {
+// キャッシュには GitHub にあるままの中身（暗号化したライブラリでは暗号文）を置き、読むたびに復号する
+async function blobRawText(sha) {
   let t = await blobCache.get(sha);
   if (t === undefined) { t = b64ToText((await api(repoPath(`/git/blobs/${sha}`))).content); await blobCache.put(sha, t); }
   return t;
 }
-const blobJSON = async sha => JSON.parse(await blobText(sha));
+// path はライブラリでのパス（暗号化したライブラリでは、復号の確かめに使う）
+const blobText = async (sha, path) => V.readText(vault, path, await blobRawText(sha));
+const blobJSON = async (sha, path) => JSON.parse(await blobText(sha, path));
 
 // corrections.json と同じ書き方（Apple の JSONEncoder の prettyPrinted + sortedKeys）
 function appleJSON(v, ind = "") {
@@ -306,14 +322,15 @@ async function loadAll(quiet = false) {
   L.head = { sha: ref.object.sha, tree: commit.tree.sha, date: new Date(commit.committer.date), message: commit.message };
   L.files = new Map();
   for (const e of tree.tree) if (e.type === "blob") L.files.set(nfc(e.path), { path: e.path, sha: e.sha });
+  await loadVault();
 
-  for (const [p, k] of INPUTS) { const f = L.files.get(p); L[k] = f ? await blobJSON(f.sha) : null; L.sha[k] = f?.sha || null; }
+  for (const [p, k] of INPUTS) { const f = L.files.get(p); L[k] = f ? await blobJSON(f.sha, p) : null; L.sha[k] = f?.sha || null; }
   if (!L.corr) L.corr = { notice: "訂正の書き方は README.md の「訂正」を参照。上から順に読みます。", version: 1, items: [] };
   L.corr.items = L.corr.items || [];
 
   // ノート（<バインダ>/<ノート>/manifest.json）。2 段のものは v2.0 までの古い形
   const mf = [...L.files.entries()].filter(([p]) => p.endsWith("/manifest.json") && !/^(raw|config|reports|cache|conflicts|documents)\//.test(p));
-  const ms = await Promise.all(mf.map(async ([p, f]) => { const text = await blobText(f.sha); return { p, f, text, m: JSON.parse(text) }; }));
+  const ms = await Promise.all(mf.map(async ([p, f]) => { const text = await blobText(f.sha, p); return { p, f, text, m: JSON.parse(text) }; }));
   L.base = new Map(); L.legacy = [];
   for (const { p, f, text, m } of ms) {
     if (p.split("/").length === 3 && m.binder && m.version === 3) L.base.set(m.id, { path: f.path, text, m });
@@ -333,7 +350,7 @@ async function loadStrokes() {
   const list = new Array(raws.length);
   L.raws = []; L.rawOf = new Map();
   await Promise.all(raws.map(async ([p, f], i) => {
-    const r = await blobJSON(f.sha);
+    const r = await blobJSON(f.sha, p);
     list[i] = r;
     const ids = (r.strokes || []).map(s => s.id).sort();
     for (const s of r.strokes || []) { out.set(s.id, s); L.rawOf.set(s.id, p.slice(4, -5)); }
@@ -365,6 +382,22 @@ function applyOps(corrItems, pins0, settings, templates) {
   }
   return pins;
 }
+// ---------- 暗号化（試験的。penarchive-vault.js） ----------
+// file: ライブラリの vault.json（なければ null = 暗号化していない、今までどおり）。session: 開いた鍵（メモリにだけ持つ）
+const V = window.PenVault;
+const vault = { file: null, session: null, sha: null };
+const vaultExperimental = () => { try { return localStorage.getItem("pa.vaultExperimental") === "1"; } catch { return false; } };
+async function loadVault() {
+  const f = L.files.get(V.VAULT_FILE);
+  if (!f) { vault.file = null; vault.session = null; vault.sha = null; return; }
+  if (f.sha !== vault.sha) {
+    const file = V.parseVaultFile(await blobRawText(f.sha));
+    if (vault.session && vault.session.keyId !== file.keyId) vault.session = null;
+    vault.file = file; vault.sha = f.sha;
+  }
+  if (!vault.session) { const e = new Error("ライブラリの鍵が開いていません"); e.locked = true; throw e; }
+}
+
 let orgKey = null;
 function derive() {
   const items = effectiveItems(), settings = effectiveSettings();
@@ -737,7 +770,7 @@ async function viewReports() {
   // 並べ替えと一覧の数のために全部読む（blob は SHA でキャッシュするので 2 回目からは速い）
   if (L.reports.some(r => !r.data)) {
     $("#view").innerHTML = `<p class="mute">読み込み中…</p>`;
-    await Promise.all(L.reports.map(async r => { r.data = r.data || await blobJSON(r.sha); }));
+    await Promise.all(L.reports.map(async r => { r.data = r.data || await blobJSON(r.sha, r.p); }));
     L.reports.sort((a, b) => String(b.data.createdAt).localeCompare(String(a.data.createdAt)));
   }
   const cnt = v => Array.isArray(v) ? v.length : (v ?? 0);
@@ -750,7 +783,7 @@ async function viewReports() {
   return h + `</table>`;
 }
 async function reportDetail(sha) {
-  const r = await blobJSON(sha);
+  const r = await blobJSON(sha, L.reports.find(x => x.sha === sha)?.p);
   const nums = ["newPages", "changedPages", "removedPages", "pending", "warnings"].map(k => `${{ newPages: "新しいページ", changedPages: "変わったページ", removedPages: "なくなったページ", pending: "要確認", warnings: "お知らせ" }[k]} ${Array.isArray(r[k]) ? r[k].length : (r[k] ?? 0)}`).join(" · ");
   let h = `<div class="mute">${esc(nums)}</div>`;
   if (r.awaitingExport?.length) h += `<div class="mute">送付待ち: ${esc(r.awaitingExport.join("、"))}</div>`;
@@ -812,8 +845,60 @@ function viewSettings() {
   h += `<tr><td>送る形式</td><td><select data-setting="sendFormat">${[["pdf", "PDF（線を焼き込む）"], ["goodnotes", "GoodNotes（線を消せる）"]].map(([v, t]) => `<option value="${v}" ${s.sendFormat === v ? "selected" : ""}>${t}</option>`).join("")}</select></td><td></td></tr>`;
   h += `<tr><td>紙</td><td>${esc(s.paperFormatId)}</td><td></td></tr></table>`;
   h += `<p class="mute">変えると、保存のときに全体を整理し直します（送付・書き出し済みのページは変わりません）。編成 ${L.orgMs ?? "—"} ms。</p>`;
+  return h + viewVault();
+}
+// 暗号化（試験的）。localStorage の pa.vaultExperimental が "1" のときか、ライブラリに vault.json があるときだけ出す
+let vaultShown = null;   // 作ったばかりの回復コード（この画面に一度だけ出す。保存しない）
+function viewVault() {
+  if (!vault.file && !vaultExperimental()) return "";
+  let h = `<h2>暗号化 <span class="mute" style="font-size:13px;font-weight:400">試験的</span></h2>`;
+  if (vaultShown) h += `<div class="status"><div><b>回復コード</b>（紙に書き写して、パスフレーズとは別の場所に保管してください。もう一度は出ません）</div><div style="font:18px/1.6 ui-monospace,Menlo,monospace;letter-spacing:.05em">${esc(vaultShown)}</div><button data-vault-act="hideCode">書き写した</button></div>`;
+  if (vault.file) {
+    h += `<p>このライブラリは暗号化してあります（鍵 ${esc(vault.file.keyId)}・${esc(vault.file.created)} から）。これから書くファイルはすべて暗号化します。`
+      + (vault.file.requireEncrypted ? "" : "すでにある平文のファイルは、まだそのままです（移行はこのページではまだできません）。") + `</p>`;
+    h += `<p class="mute">iPad のアプリは暗号化したファイルを読めません。</p>`;
+    h += `<div class="bar"><button data-vault-act="lock">鍵を閉じる</button></div>`;
+    return h;
+  }
+  h += `<p class="mute">ライブラリに vault.json を置き、以後このページが書くファイル（筆跡・ノート・訂正・論文の原本など）を、このブラウザの中で暗号化してから GitHub に置きます。`
+    + `すでにある平文のファイルと、Git の履歴は変わりません。iPad のアプリは暗号化したファイルを読めなくなります。パスフレーズと回復コードの両方を失うと、暗号化したファイルは誰にも読めません。</p>`;
+  h += `<div class="row"><input id="vaultNew1" type="password" autocomplete="new-password" placeholder="パスフレーズ（${V.MIN_PASSPHRASE} 文字以上）" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>`;
+  h += `<div class="row"><input id="vaultNew2" type="password" autocomplete="new-password" placeholder="もう一度" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>`;
+  h += `<div class="row"><label><input type="checkbox" id="vaultAgree"> 上のことを分かったうえで始める</label></div>`;
+  h += `<div class="bar"><button class="danger" data-vault-act="create">暗号化を始める</button></div>`;
   return h;
 }
+async function createVaultCommit(passphrase) {
+  if (vault.file) throw new Error("すでに暗号化してあります");
+  const { file, session, recoveryCode } = await V.createVault({ passphrase });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await loadAll(true);
+    if (vault.file) throw new Error("ほかの所で暗号化が始まっていました。ページを読み直してください");
+    const tree = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree,
+      tree: [{ path: V.VAULT_FILE, mode: "100644", type: "blob", content: JSON.stringify(file, null, 2) + "\n" }] }) });
+    const c = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message: "暗号化を始める（vault.json）", tree: tree.sha, parents: [L.head.sha] }) });
+    try { await api(repoPath(`/git/refs/heads/${BRANCH}`), { method: "PATCH", body: JSON.stringify({ sha: c.sha, force: false }) }); }
+    catch (e) { if ((e.status === 422 || e.status === 409) && attempt < 2) continue; throw e; }
+    vault.session = session;
+    return recoveryCode;
+  }
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest?.("[data-vault-act]"); if (!b) return;
+  const a = b.dataset.vaultAct;
+  if (a === "hideCode") { vaultShown = null; render(); }
+  else if (a === "lock") { vault.session = null; location.reload(); }
+  else if (a === "create") {
+    const p1 = $("#vaultNew1").value, p2 = $("#vaultNew2").value;
+    if (!$("#vaultAgree").checked) return toast("確認の欄に印をつけてください");
+    if (p1 !== p2) return toast("2 つのパスフレーズが違います");
+    if (stagedCount()) return toast("先に、保存していない変更を保存してください");
+    b.disabled = true;
+    try { vaultShown = await createVaultCommit(p1); await loadAll(); toast("暗号化を始めました", 4000); }
+    catch (x) { toast("始められません: " + x.message, 6000); }
+    finally { b.disabled = false; render(); }
+  }
+});
 
 // ---------- いまの状態（時刻で当てる訂正） ----------
 function statusBar() {
@@ -827,17 +912,17 @@ function statusBar() {
 // 論文の PDF にコードを重ねて刷り、紙に書いた線を元の PDF に重ねて受け取る（docs/paper-spec.md）。
 // 登録と刷り直しは documents.json（と documents/<id>/original.pdf）を書き、すぐに 1 つのコミットにする（訂正の保存とは別）。
 const NC = window.PenNcode, DOC = window.PenDocuments;
-async function blobBytes(sha) {
+async function blobBytes(sha, path) {
   const b64 = (await api(repoPath(`/git/blobs/${sha}`))).content.replace(/\s/g, "");
   const bin = atob(b64), u = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-  return u;
+  return V.readBytes(vault, path, u);
 }
 function bytesToB64(u) { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 async function originalOf(doc) {
   const f = L.files.get(nfc(doc.source));
   if (!f) throw new Error("原本が見つかりません: " + doc.source);
-  return blobBytes(f.sha);
+  return blobBytes(f.sha, doc.source);
 }
 // 最新の main に files（[パス, 文字列 | Uint8Array]）を 1 つのコミットで書く。build は最新の documents.json から files を作る関数
 async function commitDocs(build, message) {
@@ -847,6 +932,8 @@ async function commitDocs(build, message) {
     const tree = [];
     for (const [path, content] of files) {
       if (typeof content === "string") tree.push({ path, mode: "100644", type: "blob", content });
+      // 暗号化したライブラリでは、原本（バイト列）も封筒（文字列）にして木に入れる
+      else if (vault.file) tree.push({ path, mode: "100644", type: "blob", content: await V.seal(vault.session, path, content) });
       else { const b = await api(repoPath(`/git/blobs`), { method: "POST", body: JSON.stringify({ content: bytesToB64(content), encoding: "base64" }) }); tree.push({ path, mode: "100644", type: "blob", sha: b.sha }); }
     }
     const t = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree, tree }) });
@@ -1206,8 +1293,16 @@ checkVersion();
 async function start() {
   if (!conf.token) { $("#login").hidden = false; $("#repoIn").value = conf.repo; return; }
   try { await loadRecCache(); await loadAll(); $("#login").hidden = true; $("#app").hidden = false; render(); }
-  catch (e) { $("#login").hidden = false; $("#app").hidden = true; $("#repoIn").value = conf.repo; $("#loginErr").textContent = e.status === 401 ? "トークンが無効です" : e.status === 404 ? "リポジトリが見つかりません" : e.message; }
+  catch (e) { $("#login").hidden = false; $("#app").hidden = true; $("#repoIn").value = conf.repo; $("#loginErr").textContent = e.locked ? "" : e.status === 401 ? "トークンが無効です" : e.status === 404 ? "リポジトリが見つかりません" : e.message;
+    $("#unlockBox").hidden = !e.locked; if (e.locked) setTimeout(() => $("#vaultPass").focus(), 0); }
 }
+$("#unlockGo").onclick = async () => {
+  const pass = $("#vaultPass").value; $("#unlockErr").textContent = "確かめています…"; $("#unlockGo").disabled = true;
+  try { vault.session = await V.unlock(vault.file, pass); $("#vaultPass").value = ""; $("#unlockErr").textContent = ""; $("#unlockBox").hidden = true; await start(); }
+  catch (e) { $("#unlockErr").textContent = e.message; }
+  finally { $("#unlockGo").disabled = false; }
+};
+document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target?.id === "vaultPass") $("#unlockGo").click(); });
 $("#go").onclick = () => { localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t); $("#loginErr").textContent = ""; start(); };
 // ペンから取り込む（penarchive-pen.js。Web Bluetooth のあるブラウザだけ。失敗してもほかの機能には響かない）
 try { window.PenArchivePen?.install({ L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
