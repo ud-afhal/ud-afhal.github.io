@@ -149,7 +149,7 @@ h2 button.more-btn { vertical-align:middle; margin-left:4px; }
   <h2>PenArchive</h2>
   <div class="row"><label class="mute">リポジトリ</label><input id="repoIn" placeholder="owner/repo" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
   <div class="row"><label class="mute">トークン（fine-grained・Contents: Read and write）</label><input id="tokIn" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>
-  <div class="row"><button class="primary" id="go">開く</button> <span class="warn" id="loginErr"></span></div>
+  <div class="row"><button class="primary" id="go">開く</button> <button id="switchCancel" hidden>やめる</button> <button class="link" id="tokClear" hidden>保存したトークンを消す</button> <span class="warn" id="loginErr"></span></div>
   <div id="unlockBox" hidden>
     <p class="mute">このライブラリは暗号化してあります（試験的な機能）。パスフレーズか回復コードを入れてください。このページを閉じるまでメモリにだけ持ちます。</p>
     <form id="unlockForm"><div class="row"><input id="vaultUser" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px" value="penarchive-vault"><input id="vaultPass" type="password" autocomplete="current-password" placeholder="パスフレーズ"></div>
@@ -975,7 +975,6 @@ document.addEventListener("click", async e => {
     const target = $("#migTarget").value.trim(), p1 = $("#migPass1").value, p2 = $("#migPass2").value;
     if (!$("#migAgree").checked) return toast("回復コードを書き写す用意ができたら、確認の欄に印をつけてください");
     if (p1 !== p2) return toast("2 つのパスフレーズが違います");
-    if (!confirm(`${conf.repo} の中身を暗号化して ${target} に移します。よろしいですか（${conf.repo} は変えません）`)) return;
     b.disabled = true; vaultMig = "始めています…"; render();
     try {
       const r = await migrateToNewRepo(target, p1);
@@ -1342,7 +1341,7 @@ $("#more").onclick = e => {
   e.stopPropagation();
   const m = $("#menu");
   m.innerHTML = MENU_TABS.map(t => `<button data-tab="${t.id}">${esc(t.label)}</button>`).join("") + `<hr><button data-worksheet>作業用紙の PDF</button><hr>`
-    + `<button data-reload>再読み込み</button><button data-token-reveal-key="pa.token">トークンを表示（一時的）</button><button class="danger" data-logout>トークンを消す</button>`
+    + `<button data-reload>再読み込み</button><button data-token-reveal-key="pa.token">トークンを表示（一時的）</button><button data-logout>リポジトリ・トークンを替える</button>`
     + (L.head ? `<div class="info">最終更新 ${esc(fmtTime(L.head.date))}</div>` : "")
     + `<div class="info">ページの版 ${esc(PAGE_VERSION)}</div>`;
   m.style.display = "block";
@@ -1354,7 +1353,9 @@ document.addEventListener("click", async e => {
   closeMenu();
   if ("tokenRevealKey" in b.dataset) return; // 表示は token-reveal.js（一時的）
   if ("reload" in b.dataset) { try { await loadAll(); render(); } catch (x) { toast(x.message, 6000); } }
-  else if (confirm("トークンを消しますか")) { localStorage.removeItem("pa.token"); location.reload(); }
+  // confirm() を使わない（Bluefy など、アプリの中のブラウザでは確認の画面が出ず、何も起きないことがあるため）
+  else if (stagedCount()) toast("先に、保存していない変更を保存するか捨ててください");
+  else showSwitch();
 });
 window.addEventListener("beforeunload", e => { if (stagedCount()) e.preventDefault(); });
 document.addEventListener("keydown", e => {
@@ -1400,7 +1401,22 @@ $("#unlockGo").onclick = async () => {
   finally { $("#unlockGo").disabled = false; }
 };
 document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target?.id === "vaultPass") $("#unlockGo").click(); });
-$("#go").onclick = () => { localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t); $("#loginErr").textContent = ""; start(); };
+// 「リポジトリ・トークンを替える」: 入力の画面を出す。新しいトークンを入れて「開く」まで、今のものは消さない
+let switching = false;
+function showSwitch() {
+  switching = true;
+  $("#app").hidden = true; $("#login").hidden = false; $("#unlockBox").hidden = true;
+  $("#repoIn").value = conf.repo; $("#tokIn").value = ""; $("#loginErr").textContent = "";
+  $("#switchCancel").hidden = false; $("#tokClear").hidden = !conf.token;
+  setTimeout(() => $("#tokIn").focus(), 0);
+}
+$("#switchCancel").onclick = () => { switching = false; $("#switchCancel").hidden = true; $("#tokClear").hidden = true; $("#login").hidden = true; $("#app").hidden = false; };
+$("#tokClear").onclick = () => { localStorage.removeItem("pa.token"); location.reload(); };
+$("#go").onclick = () => {
+  if (switching) {   // 開いているライブラリから替える: 鍵などをメモリから捨てるため、読み直す
+    localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t);
+    return location.reload();
+  } localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t); $("#loginErr").textContent = ""; start(); };
 // ペンから取り込む（penarchive-pen.js。Web Bluetooth のあるブラウザだけ。失敗してもほかの機能には響かない）
 try { window.PenArchivePen?.install({ L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
 start();
