@@ -1,89 +1,120 @@
-// 手元のライブラリの写し（git clone したもの）を偽の GitHub に読み込み、ブラウザの中だけで
-// 「暗号化を始める → 一括移行 → 読み直して鍵を開ける」を通して、編成の結果が変わらないことを確かめる。
+// 手元のライブラリの写し（git clone したもの）を偽の GitHub の o/r に読み込み、ページの画面から
+// 「新しいリポジトリ（空の o/new）へ暗号化して移す → 読み直して鍵を開ける」を通し、編成の結果が変わらないことを確かめる。
 // 本物の GitHub には何も書かない。手元の写しも書き換えない。
 //
 // 実行: node scripts/penarchive-vault/dry-run-library.js <ライブラリの写しのフォルダ>
+//   フォルダを省くと、合成のライブラリ（ページでペンの取り込みをまねて作る）で同じことをする。
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
-const { fakeGitHub, serve, playwright, CHROME } = require("./browser-check.js");
+const { fakeHub, serve, playwright, CHROME } = require("./browser-check.js");
 
 const PASS = "試験用の 長い パスフレーズ です";
 async function main() {
   const dir = process.argv[2];
-  if (!dir) throw new Error("ライブラリの写しのフォルダを指定してください");
-  const names = execFileSync("git", ["-C", dir, "ls-files", "-z"]).toString().split("\0").filter(Boolean);
-  const seed = Object.fromEntries(names.map(n => [n, fs.readFileSync(path.join(dir, n))]));
-  const bytesBefore = names.reduce((a, n) => a + seed[n].length, 0);
-  const gh = fakeGitHub(seed);
+  let seed = { "README.md": "合成のライブラリ\n" };
+  if (dir) {
+    const names = execFileSync("git", ["-C", dir, "ls-files", "-z"]).toString().split("\0").filter(Boolean);
+    seed = Object.fromEntries(names.map(n => [n, fs.readFileSync(path.join(dir, n))]));
+  }
+  const bytesBefore = Object.values(seed).reduce((a, b) => a + Buffer.from(b).length, 0);
+  const { hub, handle } = fakeHub({ "o/r": seed, "o/new": null, "o/full": { "raw/x.json": "{}" } });
   const server = await serve();
   const origin = `http://127.0.0.1:${server.address().port}`;
   const browser = await playwright.chromium.launch({ executablePath: CHROME });
   const ctx = await browser.newContext();
-  await ctx.addInitScript(() => { localStorage.setItem("pa.repo", "o/r"); localStorage.setItem("pa.token", "t"); localStorage.setItem("pa.vaultExperimental", "1"); });
+  await ctx.addInitScript(() => { if (!localStorage.getItem("pa.repo")) { localStorage.setItem("pa.repo", "o/r"); localStorage.setItem("pa.token", "t"); } });
   await ctx.route("https://api.github.com/**", async route => {
     const r = route.request();
-    const out = gh.handle(r.method(), r.url(), r.postData() ? JSON.parse(r.postData()) : null);
+    const out = handle(r.method(), r.url(), r.postData() ? JSON.parse(r.postData()) : null);
     const [status, body] = Array.isArray(out) ? out : [r.method() === "POST" ? 201 : 200, out];
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   });
   const page = await ctx.newPage();
   const errors = []; page.on("pageerror", e => errors.push(e.message));
-  const open = async () => { await page.goto(origin + "/penarchive.html"); await page.waitForFunction(() => !document.querySelector("#app").hidden || !document.querySelector("#unlockBox").hidden || document.querySelector("#loginErr").textContent, null, { timeout: 120000 }); };
+  page.on("dialog", d => d.accept());
+  if (process.env.DEBUG) { page.on("console", m => console.log("console:", m.text())); page.on("dialog", d => console.log("dialog:", d.message())); }
+  const open = async (q = "") => { await page.goto(origin + "/penarchive.html" + q); await page.waitForFunction(() => !document.querySelector("#app").hidden || !document.querySelector("#unlockBox").hidden || document.querySelector("#loginErr").textContent, null, { timeout: 120000 }); };
   const snapshot = () => page.evaluate(() => ({
-    strokes: L.strokes.size, raws: L.rawList.length, notes: L.notes.length, legacy: L.legacy.length,
-    pending: allPending().length, docs: (L.docs?.documents || []).length,
+    strokes: L.strokes.size, raws: L.rawList.length, notes: L.notes.length, legacy: L.legacy.length, pending: allPending().length, docs: (L.docs?.documents || []).length,
     canon: E.canonJSON(L.res.notes.map(n => n.manifest)), items: E.canonJSON(L.corr.items), pins: E.canonJSON(L.pins),
   }));
 
-  let t = Date.now();
-  await open();
+  await open("?vault=1");
   assert.equal(await page.isVisible("#app"), true, await page.textContent("#loginErr"));
+  if (!dir) {   // 合成の筆跡を取り込んでおく
+    await page.evaluate(() => { const t0 = Date.UTC(2026, 11, 1, 1); localStorage.setItem("pa.pen.pending", JSON.stringify({ at: Date.now(), strokes: Array.from({ length: 5 }, (_, i) => ({ x: [12.345, 13 + i], y: [20, 21], time: [t0 + i * 1000, t0 + i * 1000 + 40], force: [0.5, 0.6], page: { section: 3, owner: 27, book: 1, page: 1 } })) })); const b = document.createElement("button"); b.dataset.penAct = "retry"; document.body.append(b); b.click(); b.remove(); });
+    await page.waitForFunction(() => !localStorage.getItem("pa.pen.pending") && L.strokes.size === 5, null, { timeout: 30000 });
+    await page.waitForTimeout(500);
+  }
   const before = await snapshot();
-  console.log(`平文のまま開いた: 生データ ${before.raws}・${before.strokes} 画・ノート ${before.notes}・古い形 ${before.legacy}・要確認 ${before.pending}（${Date.now() - t} ms）`);
+  console.log(`平文のまま開いた: 生データ ${before.raws}・${before.strokes} 画・ノート ${before.notes}・古い形 ${before.legacy}・要確認 ${before.pending}`);
+  const oldHead = hub["o/r"].head();
 
-  // 暗号化を始める（画面から）
-  await page.evaluate(() => { tab = "settings"; render(); });
-  await page.fill("#vaultNew1", PASS); await page.fill("#vaultNew2", PASS); await page.check("#vaultAgree");
-  await page.click("[data-vault-act=create]");
-  await page.waitForSelector("[data-vault-act=hideCode]", { timeout: 60000 });
-  // 一括移行（ページにはまだボタンがないので、ページの関数を直接呼ぶ）
-  t = Date.now();
-  const plan = await page.evaluate(async () => {
-    await loadAll(true);
-    const files = [];
-    for (const [p, f] of L.files) files.push({ path: f.path, isEnvelope: V.isEnvelopeText(await blobRawText(f.sha)) });
-    const plan = V.planMigration(files);
-    const read = async p => { const f = L.files.get(nfc(p)); return /\.pdf$/i.test(p) ? blobBytes(f.sha, p) : blobText(f.sha, p); };
-    const tree = await V.buildMigrationTree(vault, plan, read);
-    const tr = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree, tree }) });
-    const c = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message: "移行", tree: tr.sha, parents: [L.head.sha] }) });
-    await api(repoPath(`/git/refs/heads/main`), { method: "PATCH", body: JSON.stringify({ sha: c.sha, force: false }) });
-    return { encrypt: plan.encrypt.length, keep: plan.keep, done: plan.done.length };
-  });
-  console.log(`移行: 暗号化 ${plan.encrypt} ファイル・平文のまま ${plan.keep.join(", ")}（${Date.now() - t} ms）`);
+  const fillAndGo = async (target, p1 = PASS, p2 = PASS) => {
+    await page.evaluate(() => { tab = "settings"; render(); });
+    await page.fill("#migTarget", target); await page.fill("#migPass1", p1); await page.fill("#migPass2", p2); await page.check("#migAgree");
+    await page.click("[data-vault-act=migrate]");
+    await page.waitForFunction(() => /移しました|移せませんでした/.test(vaultMig), null, { timeout: 60000 });
+    return page.evaluate(() => vaultMig);
+  };
+  // 中身のあるリポジトリ・存在しないリポジトリには移さない
+  assert.match(await fillAndGo("o/full"), /空ではありません/);
+  assert.match(await fillAndGo("o/none"), /見つかりません/);
+  assert.match(await fillAndGo("o/new", "short", "short"), /12 文字以上/);
+  assert.equal(hub["o/new"].files().size, 0);
 
-  const after = gh.files();
-  let plain = [];
-  for (const [p, b] of after) if (!plan.keep.includes(p) && !b.toString("latin1").startsWith('{"penarchive-encrypted"')) plain.push(p);
+  let t = Date.now();
+  const msg = await fillAndGo("o/new");
+  assert.match(msg, /^移しました/, msg);
+  console.log(`${msg}（${Date.now() - t} ms）`);
+  const recovery = (await page.textContent("div[style*=monospace]")).trim();
+  assert.equal(await page.evaluate(() => localStorage.getItem("pa.repo")), "o/new");
+  assert.equal(hub["o/r"].head(), oldHead, "元のリポジトリが変わった");
+
+  const after = hub["o/new"].files();
+  const plain = [...after].filter(([p, b]) => !["README.md", ".gitignore", "vault.json"].includes(p) && !b.toString("latin1").startsWith('{"penarchive-encrypted"')).map(([p]) => p);
   assert.deepEqual(plain, [], "暗号化されていないファイル");
+  assert.ok(!after.get("vault.json").toString().includes(recovery.replace(/-/g, "")));
   const bytesAfter = [...after.values()].reduce((a, b) => a + b.length, 0);
-  console.log(`大きさ: ${(bytesBefore / 1048576).toFixed(2)} MB → ${(bytesAfter / 1048576).toFixed(2)} MB`);
-  assert.equal(gh.head().message, "PenArchive: 更新（暗号化したライブラリ）");
+  console.log(`移した先: ${after.size} ファイル、${(bytesBefore / 1048576).toFixed(2)} MB → ${(bytesAfter / 1048576).toFixed(2)} MB`);
+  // 元の平文のキャッシュを消した
+  assert.equal(await page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open("penarchive", 1); q.onsuccess = () => r(q.result); }); return new Promise(r => { const q = db.transaction("blobs").objectStore("blobs").getAllKeys(); q.onsuccess = () => r(q.result.length); }); }), 0);
 
-  // 読み直して鍵を開ける
-  await page.evaluate(() => indexedDB.deleteDatabase("penarchive"));
+  // 読み直すと鍵を聞く。パスフレーズで開いて、元と同じ
   await open();
   assert.equal(await page.isVisible("#unlockBox"), true);
   t = Date.now();
   await page.fill("#vaultPass", PASS); await page.click("#unlockGo");
   await page.waitForSelector("#app:not([hidden])", { timeout: 120000 });
-  console.log(`鍵を開けて読み直した（${Date.now() - t} ms、キャッシュなし）`);
+  console.log(`鍵を開けて読み直した（${Date.now() - t} ms）`);
   const re = await snapshot();
-  for (const k of Object.keys(before)) assert.equal(re[k], before[k], k + " が変わった");
-  console.log("移行の前後で、筆跡・ノートの編成・訂正・固定・要確認・論文の数が同じ");
+  for (const k of Object.keys(before)) assert.ok(re[k] === before[k], k + " が変わった");
+  // 回復コードでも開ける
+  await open(); await page.fill("#vaultPass", recovery); await page.click("#unlockGo");
+  await page.waitForSelector("#app:not([hidden])", { timeout: 120000 });
+  // 移したあとの保存も暗号化される
+  await page.evaluate(async () => { staged.settings = { digitMaxDistance: 0.29 }; await save(); });
+  assert.ok(hub["o/new"].files().get("settings.json").toString().startsWith('{"penarchive-encrypted"'));
+  const saved = await snapshot();
+  console.log("移行の前後で、筆跡・ノートの編成・訂正・固定・要確認・論文の数が同じ。回復コードでも開け、移したあとの保存も暗号化される");
+  // パスフレーズを変え、回復コードを作り直す
+  const NEW = "新しい 試験用の パスフレーズ です";
+  await page.evaluate(() => { tab = "settings"; render(); document.querySelectorAll("details").forEach(d => d.open = true); });
+  await page.fill("#rekeyOld", PASS); await page.fill("#rekeyNew1", NEW); await page.fill("#rekeyNew2", NEW); await page.check("#rekeyRecovery");
+  await page.click("[data-vault-act=rekey]");
+  await page.waitForSelector("[data-vault-act=hideCode]", { timeout: 60000 });
+  const recovery2 = (await page.textContent("div[style*=monospace]")).trim();
+  assert.notEqual(recovery2, recovery);
+  const tryUnlock = async secret => { await open(); await page.fill("#vaultPass", secret); await page.click("#unlockGo");
+    await page.waitForFunction(() => !document.querySelector("#app").hidden || /違います/.test(document.querySelector("#unlockErr").textContent), null, { timeout: 60000 });
+    return page.isVisible("#app"); };
+  assert.equal(await tryUnlock(PASS), false); assert.equal(await tryUnlock(recovery), false);
+  assert.equal(await tryUnlock(recovery2), true); assert.equal(await tryUnlock(NEW), true);
+  assert.ok((await snapshot()).canon === saved.canon, "鍵を包み直したあと、編成の結果が変わった");
+  console.log("パスフレーズの変更と回復コードの作り直し: 古いものでは開けず、新しいもので開ける");
   assert.deepEqual(errors, []);
   await browser.close(); server.close();
   console.log("ok");

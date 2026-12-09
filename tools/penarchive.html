@@ -152,8 +152,8 @@ h2 button.more-btn { vertical-align:middle; margin-left:4px; }
   <div class="row"><button class="primary" id="go">開く</button> <span class="warn" id="loginErr"></span></div>
   <div id="unlockBox" hidden>
     <p class="mute">このライブラリは暗号化してあります（試験的な機能）。パスフレーズか回復コードを入れてください。このページを閉じるまでメモリにだけ持ちます。</p>
-    <div class="row"><input id="vaultPass" type="password" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="パスフレーズ"></div>
-    <div class="row"><button class="primary" id="unlockGo">開く</button> <span class="warn" id="unlockErr"></span></div>
+    <form id="unlockForm"><div class="row"><input id="vaultUser" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px" value="penarchive-vault"><input id="vaultPass" type="password" autocomplete="current-password" placeholder="パスフレーズ"></div>
+    <div class="row"><button class="primary" id="unlockGo" type="button">開く</button> <span class="warn" id="unlockErr"></span></div></form>
   </div>
 </div>
 <div id="msg"></div>
@@ -223,6 +223,7 @@ const blobCache = (() => {
     async get(k) { if (mem.has(k)) return mem.get(k); const db = await dbp; if (!db) return undefined;
       return new Promise(res => { try { const q = db.transaction("blobs").objectStore("blobs").get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); } catch { res(undefined); } }); },
     async put(k, v) { mem.set(k, v); const db = await dbp; if (!db) return; try { db.transaction("blobs", "readwrite").objectStore("blobs").put(v, k); } catch {} },
+    async clear() { mem.clear(); const db = await dbp; if (!db) return; await new Promise(res => { try { const q = db.transaction("blobs", "readwrite").objectStore("blobs").clear(); q.onsuccess = q.onerror = () => res(); } catch { res(); } }); },
   };
 })();
 // キャッシュには GitHub にあるままの中身（暗号化したライブラリでは暗号文）を置き、読むたびに復号する
@@ -386,6 +387,8 @@ function applyOps(corrItems, pins0, settings, templates) {
 // file: ライブラリの vault.json（なければ null = 暗号化していない、今までどおり）。session: 開いた鍵（メモリにだけ持つ）
 const V = window.PenVault;
 const vault = { file: null, session: null, sha: null };
+// ?vault=1 を付けて開くと、暗号化の欄を出す（iPad でも開発者ツールなしで立てられるように）
+try { if (new URLSearchParams(location.search).get("vault") === "1") localStorage.setItem("pa.vaultExperimental", "1"); } catch {}
 const vaultExperimental = () => { try { return localStorage.getItem("pa.vaultExperimental") === "1"; } catch { return false; } };
 async function loadVault() {
   const f = L.files.get(V.VAULT_FILE);
@@ -858,15 +861,74 @@ function viewVault() {
       + (vault.file.requireEncrypted ? "" : "すでにある平文のファイルは、まだそのままです（移行はこのページではまだできません）。") + `</p>`;
     h += `<p class="mute">iPad のアプリは暗号化したファイルを読めません。</p>`;
     h += `<div class="bar"><button data-vault-act="lock">鍵を閉じる</button></div>`;
+    h += `<details style="margin-top:14px"><summary class="mute">パスフレーズを変える・回復コードを作り直す</summary><form id="rekeyForm">`
+      + `<p class="mute">中身は暗号化し直しません（鍵を包み直すだけ）。漏れた疑いがあるときは、これでは足りません（Git の履歴に古い vault.json が残るため。設計メモ §7）。</p>`
+      + `<input autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px" value="penarchive-vault">`
+      + `<div class="row" style="margin:8px 0"><input id="rekeyOld" type="password" autocomplete="current-password" placeholder="いまのパスフレーズか回復コード" size="32"></div>`
+      + `<div class="row" style="margin:8px 0"><input id="rekeyNew1" type="password" autocomplete="new-password" placeholder="新しいパスフレーズ（変えないなら空）" size="32"></div>`
+      + `<div class="row" style="margin:8px 0"><input id="rekeyNew2" type="password" autocomplete="new-password" placeholder="もう一度" size="32"></div>`
+      + `<div class="row" style="margin:8px 0"><label><input type="checkbox" id="rekeyRecovery"> 回復コードも作り直す（古い回復コードは使えなくなる）</label></div>`
+      + `<div class="bar"><button type="button" data-vault-act="rekey">変える</button></div></form></details>`;
     return h;
   }
-  h += `<p class="mute">ライブラリに vault.json を置き、以後このページが書くファイル（筆跡・ノート・訂正・論文の原本など）を、このブラウザの中で暗号化してから GitHub に置きます。`
-    + `すでにある平文のファイルと、Git の履歴は変わりません。iPad のアプリは暗号化したファイルを読めなくなります。パスフレーズと回復コードの両方を失うと、暗号化したファイルは誰にも読めません。</p>`;
-  h += `<div class="row"><input id="vaultNew1" type="password" autocomplete="new-password" placeholder="パスフレーズ（${V.MIN_PASSPHRASE} 文字以上）" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>`;
-  h += `<div class="row"><input id="vaultNew2" type="password" autocomplete="new-password" placeholder="もう一度" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other"></div>`;
+  // おすすめ: 新しいリポジトリへ暗号化して移す（履歴に平文を持ち込まない）
+  h += `<h3 style="font-size:16px">新しいリポジトリへ暗号化して移す（おすすめ）</h3>`;
+  h += `<p class="mute">いまのリポジトリ（${esc(conf.repo)}）の中身をこのブラウザで暗号化し、新しく作った非公開リポジトリに暗号文だけを置きます。`
+    + `いまのリポジトリは変えません。移したあと、このページは新しいリポジトリを開きます。トークンは両方のリポジトリに Contents: Read and write が要ります。`
+    + `パスフレーズと回復コードの両方を失うと、移した中身は誰にも読めません。</p>`;
+  if (vaultMig) h += `<p>${esc(vaultMig)}</p>`;
+  h += `<form id="migForm">`;
+  h += `<div class="row" style="margin:8px 0"><input id="migTarget" placeholder="移す先 owner/repo" autocomplete="off" size="32"></div>`;
+  h += `<input id="migUser" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px" value="penarchive-vault">`;
+  h += `<div class="row" style="margin:8px 0"><input id="migPass1" type="password" autocomplete="new-password" placeholder="パスフレーズ（${V.MIN_PASSPHRASE} 文字以上）" size="32"></div>`;
+  h += `<div class="row" style="margin:8px 0"><input id="migPass2" type="password" autocomplete="new-password" placeholder="もう一度" size="32"></div>`;
+  h += `<div class="row" style="margin:8px 0"><label><input type="checkbox" id="migAgree"> 回復コードを紙に書き写す用意ができている</label></div>`;
+  h += `<div class="bar"><button type="button" class="primary" data-vault-act="migrate" ${vaultMig && !vaultMig.startsWith("移せませんでした") ? "disabled" : ""}>暗号化して移す</button></div></form>`;
+  // このリポジトリのまま始める（履歴の平文は残る）
+  h += `<details id="vaultInPlace" style="margin-top:14px"><summary class="mute">このリポジトリのまま暗号化を始める（Git の履歴の平文は残ります）</summary>`;
+  h += `<p class="mute">ライブラリに vault.json を置き、以後このページが書くファイルを暗号化します。すでにある平文のファイルと、Git の履歴は変わりません。iPad のアプリは暗号化したファイルを読めなくなります。</p>`;
+  h += `<div class="row"><input id="vaultNew1" type="password" autocomplete="new-password" placeholder="パスフレーズ（${V.MIN_PASSPHRASE} 文字以上）"></div>`;
+  h += `<div class="row"><input id="vaultNew2" type="password" autocomplete="new-password" placeholder="もう一度"></div>`;
   h += `<div class="row"><label><input type="checkbox" id="vaultAgree"> 上のことを分かったうえで始める</label></div>`;
-  h += `<div class="bar"><button class="danger" data-vault-act="create">暗号化を始める</button></div>`;
+  h += `<div class="bar"><button class="danger" data-vault-act="create">暗号化を始める</button></div></details>`;
   return h;
+}
+let vaultMig = "";
+// パスワードマネージャが拾えるように入力は form に入れるが、送信はしない
+document.addEventListener("submit", e => { if (["unlockForm", "migForm", "rekeyForm"].includes(e.target.id)) e.preventDefault(); });   // 移すときの進み具合・結果
+// 新しいリポジトリへ暗号化して移す。移したあと、新しいリポジトリを読み直し、編成の結果が同じことを確かめてから切り替える
+async function migrateToNewRepo(target, passphrase) {
+  const from = conf.repo;
+  if (vault.file) throw new Error("このライブラリはすでに暗号化してあります");
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(target)) throw new Error("移す先は owner/repo の形で書いてください");
+  if (target.toLowerCase() === from.toLowerCase()) throw new Error("移す先が、いまのリポジトリと同じです");
+  if (stagedCount()) throw new Error("先に、保存していない変更を保存してください");
+  try { if (localStorage.getItem("pa.pen.pending")) throw new Error("ペンから受け取って、まだ保存していない筆跡があります。先に保存してください"); } catch (e) { if (e.message.startsWith("ペン")) throw e; }
+  const meta = await apiRaw(`/repos/${target}`).catch(e => { throw new Error(e.status === 404 ? `${target} が見つかりません（トークンがそのリポジトリを含んでいるか確かめてください）` : e.message); });
+  if (!meta.private) throw new Error(`${target} は公開のリポジトリです。非公開のリポジトリを指定してください`);
+  if (meta.permissions && !meta.permissions.push) throw new Error(`トークンで ${target} に書き込めません`);
+  // いまの main を読み、編成の結果を控える
+  await loadAll(true); orgKey = null; derive();
+  const snap = () => E.canonJSON([L.strokes.size, L.res.notes.map(n => n.manifest), L.corr.items, L.pins, L.settings, L.templates, L.docs]);
+  const before = snap(), strokes = L.strokes.size;
+  const files = [...L.files.values()].map(f => ({ path: f.path, read: () => /\.(json|md|txt|gitignore)$/i.test(f.path) || f.path === ".gitignore" ? blobText(f.sha, f.path) : blobBytes(f.sha, f.path) }));
+  const call = (method, p, body) => apiRaw(`/repos/${target}${p}`, method === "GET" ? {} : { method, body: JSON.stringify(body) });
+  const r = await V.copyEncrypted({ files, call, passphrase, branch: BRANCH, onProgress: (i, n) => { vaultMig = `暗号化しています… ${i}/${n}`; $("#head").textContent = vaultMig; } });
+  // 新しいリポジトリに切り替えて読み直し、同じか確かめる。違えば元に戻す
+  vaultMig = "移した先を読み直して確かめています…"; $("#head").textContent = vaultMig;
+  localStorage.setItem("pa.repo", target);
+  vault.file = null; vault.sha = null; vault.session = r.vault.session;
+  try {
+    await loadAll(true); orgKey = null; derive();
+    if (!vault.file?.requireEncrypted) throw new Error("移した先の vault.json を読めません");
+    if (snap() !== before) throw new Error("移した先を読み直した結果が、元と違います");
+  } catch (e) {
+    localStorage.setItem("pa.repo", from); vault.file = null; vault.sha = null; vault.session = null;
+    await loadAll(true); orgKey = null; derive();
+    throw new Error(`${e.message}。元のリポジトリ（${from}）に戻しました。${target} は消してやり直してください`);
+  }
+  await blobCache.clear();   // このブラウザに残った、元のリポジトリの平文のキャッシュを消す
+  return { ...r, strokes };
 }
 async function createVaultCommit(passphrase) {
   if (vault.file) throw new Error("すでに暗号化してあります");
@@ -888,6 +950,41 @@ document.addEventListener("click", async e => {
   const a = b.dataset.vaultAct;
   if (a === "hideCode") { vaultShown = null; render(); }
   else if (a === "lock") { vault.session = null; location.reload(); }
+  else if (a === "rekey") {
+    const old = $("#rekeyOld").value, p1 = $("#rekeyNew1").value, p2 = $("#rekeyNew2").value, rec = $("#rekeyRecovery").checked;
+    if (p1 !== p2) return toast("2 つのパスフレーズが違います");
+    if (!p1 && !rec) return toast("新しいパスフレーズか、回復コードの作り直しを選んでください");
+    b.disabled = true;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await loadAll(true);
+        const r = await V.rewrap(vault.file, old, { passphrase: p1 || null, recovery: rec });
+        const tree = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree,
+          tree: [{ path: L.files.get(V.VAULT_FILE).path, mode: "100644", type: "blob", content: JSON.stringify(r.file, null, 2) + "\n" }] }) });
+        const c = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message: "", tree: tree.sha, parents: [L.head.sha] }) });
+        try { await api(repoPath(`/git/refs/heads/${BRANCH}`), { method: "PATCH", body: JSON.stringify({ sha: c.sha, force: false }) }); }
+        catch (e) { if ((e.status === 422 || e.status === 409) && attempt < 2) continue; throw e; }
+        if (r.recoveryCode) vaultShown = r.recoveryCode;
+        await loadAll(); toast(p1 ? "パスフレーズを変えました" : "回復コードを作り直しました", 5000);
+        break;
+      }
+    } catch (x) { toast("変えられません: " + x.message, 6000); }
+    finally { b.disabled = false; render(); }
+  }
+  else if (a === "migrate") {
+    const target = $("#migTarget").value.trim(), p1 = $("#migPass1").value, p2 = $("#migPass2").value;
+    if (!$("#migAgree").checked) return toast("回復コードを書き写す用意ができたら、確認の欄に印をつけてください");
+    if (p1 !== p2) return toast("2 つのパスフレーズが違います");
+    if (!confirm(`${conf.repo} の中身を暗号化して ${target} に移します。よろしいですか（${conf.repo} は変えません）`)) return;
+    b.disabled = true; vaultMig = "始めています…"; render();
+    try {
+      const r = await migrateToNewRepo(target, p1);
+      vaultShown = r.recoveryCode;
+      vaultMig = `移しました: ${r.encrypted} ファイルを暗号化し、${r.strokes} 画とノートの編成が元と同じことを確かめました。このページは ${target} を開いています。`;
+      toast("暗号化して移しました", 5000);
+    } catch (x) { vaultMig = "移せませんでした: " + x.message; toast(vaultMig, 8000); }
+    finally { $("#head").textContent = ""; render(); }
+  }
   else if (a === "create") {
     const p1 = $("#vaultNew1").value, p2 = $("#vaultNew2").value;
     if (!$("#vaultAgree").checked) return toast("確認の欄に印をつけてください");

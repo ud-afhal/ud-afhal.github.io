@@ -290,10 +290,70 @@ async function buildMigrationTree(vault, plan, read) {
   return tree;
 }
 
+// ---------- 新しいリポジトリへ暗号化して移す ----------
+// 古いリポジトリ（平文）はそのまま残し、新しい非公開リポジトリに、暗号化した木だけを 1 つのコミットで置く。
+// Git の履歴に平文を持ち込まない（DESIGN.md §3 の (a)）。
+// call(method, path, body) は移す先のリポジトリの REST（path は "/git/…" や "/contents/…"）を呼ぶ関数。
+// 失敗した HTTP は status を持つ例外にする。files は [{ path, read }]（read() は平文の文字列か Uint8Array）。
+const TARGET_ALLOWED = new Set(["README.md", ".gitignore", "LICENSE", VAULT_FILE]);   // 作ったばかりのリポジトリにありうるもの
+const TREE_CHUNK_BYTES = 4 * 1024 * 1024;   // 木を作る 1 回の要求に入れる中身の上限（大きすぎる要求を避ける）
+async function copyEncrypted({ files, call, passphrase, branch = "main", iterations = DEFAULT_ITERATIONS, onProgress = () => {} }) {
+  checkPassphrase(passphrase);
+  // 移す先の様子: 空（Git Data API が 409）か、作ったときの README などだけがあるか
+  let parent = null, baseTree = null;
+  try {
+    const ref = await call("GET", `/git/ref/heads/${branch}`);
+    parent = ref.object.sha;
+    baseTree = (await call("GET", `/git/commits/${parent}`)).tree.sha;
+    const t = await call("GET", `/git/trees/${baseTree}?recursive=1`);
+    const extra = (t.tree || []).filter(e => e.type === "blob" && !TARGET_ALLOWED.has(nfc(e.path)));
+    if (extra.length) throw new VaultError("target", `移す先のリポジトリが空ではありません（${extra.slice(0, 3).map(e => e.path).join(", ")} など）。新しく作ったリポジトリを指定してください`);
+  } catch (e) {
+    if (e instanceof VaultError) throw e;
+    if (e.status !== 409 && e.status !== 404) throw e;
+    parent = null;
+  }
+  const { file, session, recoveryCode } = await createVault({ passphrase, iterations });
+  const strict = { ...file, requireEncrypted: true };
+  const vaultText = JSON.stringify(strict, null, 2) + "\n";
+  const vault = { file: strict, session };
+  if (!parent) {
+    // 空のリポジトリには Git Data API で書けないので、vault.json だけを Contents API で置いて始める
+    const r = await call("PUT", `/contents/${VAULT_FILE}`, { message: NEUTRAL_MESSAGE, content: btoa(String.fromCharCode(...te.encode(vaultText))), branch });
+    parent = r.commit.sha; baseTree = r.commit.tree.sha;
+  }
+  // 中身を暗号化して、4 MB ずつ木に足す（同じパスは上書き）
+  const plan = planMigration(files.map(f => ({ path: f.path })));
+  const byPath = new Map(files.map(f => [f.path, f]));
+  let tree = baseTree, chunk = [], size = 0, done = 0;
+  const flush = async () => {
+    if (!chunk.length) return;
+    for (const e of chunk) if (typeof e.content === "string" && nfc(e.path) !== VAULT_FILE && !TARGET_ALLOWED.has(nfc(e.path)) && !isEnvelopeText(e.content)) throw new VaultError("plaintext", "暗号化していない中身を送ろうとしたので止めました");
+    tree = (await call("POST", `/git/trees`, { base_tree: tree, tree: chunk })).sha;
+    chunk = []; size = 0;
+  };
+  for (const path of plan.encrypt) {
+    const content = await seal(session, path, await byPath.get(path).read());
+    chunk.push({ path, mode: "100644", type: "blob", content }); size += content.length;
+    onProgress(++done, plan.encrypt.length);
+    if (size >= TREE_CHUNK_BYTES) await flush();
+  }
+  // 平文のまま移すもの（.gitignore・README.md）。vault.json は新しいものにする
+  for (const path of plan.keep) if (nfc(path) !== VAULT_FILE) {
+    const v = await byPath.get(path).read();
+    if (typeof v === "string") chunk.push({ path, mode: "100644", type: "blob", content: v });
+  }
+  chunk.push({ path: VAULT_FILE, mode: "100644", type: "blob", content: vaultText });
+  await flush();
+  const commit = await call("POST", `/git/commits`, { message: NEUTRAL_MESSAGE, tree, parents: [parent] });
+  await call("PATCH", `/git/refs/heads/${branch}`, { sha: commit.sha, force: false });
+  return { vault, recoveryCode, encrypted: plan.encrypt.length, kept: plan.keep.filter(p => nfc(p) !== VAULT_FILE), commit: commit.sha };
+}
+
 const api = {
   VAULT_FILE, FORMAT, VERSION, DEFAULT_ITERATIONS, MIN_ITERATIONS, MIN_PASSPHRASE, NEUTRAL_MESSAGE, VaultError,
   createVault, parseVaultFile, unlock, rewrap, seal, open, readText, readBytes, guardWrite,
-  isEnvelopeText, isEnvelopeBytes, newRecoveryCode, normRecovery, normPassphrase, planMigration, buildMigrationTree,
+  isEnvelopeText, isEnvelopeBytes, newRecoveryCode, normRecovery, normPassphrase, planMigration, buildMigrationTree, copyEncrypted,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenVault = api;
