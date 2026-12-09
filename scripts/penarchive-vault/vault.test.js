@@ -180,3 +180,55 @@ test("移行の計画と木（実行はしない）", async () => {
   assert.deepEqual(await V.open(session, tree[1].path, tree[1].content), new Uint8Array([7, 7]));
   assert.equal(JSON.parse(tree[2].content).requireEncrypted, true);
 });
+
+// ---------- 新しいリポジトリへ暗号化して移す ----------
+const { fakeGitHub } = require("./fake-github.js");
+const callOf = gh => async (method, p, body) => {
+  const out = gh.handle(method, "https://api.github.com/repos/o/new" + p, body ?? null, /^\/repos\/o\/new/);
+  if (Array.isArray(out)) { const e = new Error(out[1].message); e.status = out[0]; throw e; }
+  return JSON.parse(JSON.stringify(out));
+};
+const oldFiles = {
+  "raw/20261209-001.json": synthRaw, "corrections.json": "{\"items\":[]}", "Σ/Σ 1/manifest.json": "{\"title\":\"講演メモ\"}",
+  "documents/d1/original.pdf": new Uint8Array([37, 80, 68, 70, 0, 255]), "README.md": "# library\n", ".gitignore": "/cache/\n",
+};
+const filesOf = o => Object.entries(o).map(([path, v]) => ({ path, read: async () => v }));
+
+for (const [label, seed] of [["空のリポジトリ", null], ["README だけのリポジトリ", { "README.md": "# new\n" }]]) {
+  test(`copyEncrypted: ${label}へ、暗号文だけを置く`, async () => {
+    const gh = fakeGitHub(seed);
+    const r = await V.copyEncrypted({ files: filesOf(oldFiles), call: callOf(gh), passphrase: PASS, iterations: FAST });
+    const out = gh.files();
+    assert.deepEqual([...out.keys()].sort(), [...Object.keys(oldFiles), "vault.json"].sort());
+    const vf = JSON.parse(out.get("vault.json").toString());
+    assert.equal(vf.requireEncrypted, true);
+    const s = await V.unlock(vf, PASS);
+    for (const [p, v] of Object.entries(oldFiles)) {
+      const b = out.get(p);
+      if (p === "README.md" || p === ".gitignore") { assert.equal(b.toString(), v); continue; }
+      assert.ok(V.isEnvelopeText(b.toString()), p);
+      assert.ok(!b.toString().includes("講演メモ") && !b.toString().includes("1765238400000"));
+      const back = await V.open(s, p, b.toString());
+      assert.deepEqual(typeof v === "string" ? back : [...back], typeof v === "string" ? v : [...v]);
+    }
+    assert.equal(await V.open(await V.unlock(vf, r.recoveryCode), "corrections.json", out.get("corrections.json").toString()), "{\"items\":[]}");
+    assert.equal(gh.head().message, V.NEUTRAL_MESSAGE);
+    assert.equal(r.encrypted, 4);
+    // 履歴にも平文を残さない（空のリポジトリでは最初のコミットは vault.json だけ）
+    assert.ok(gh.log.every(x => x.kind !== "blob"));
+  });
+}
+
+test("copyEncrypted: 中身のあるリポジトリには移さない", async () => {
+  const gh = fakeGitHub({ "raw/x.json": "{}" });
+  await assert.rejects(V.copyEncrypted({ files: filesOf(oldFiles), call: callOf(gh), passphrase: PASS, iterations: FAST }), e => e.code === "target");
+  assert.equal(gh.log.length, 0);
+});
+
+test("copyEncrypted: 大きなライブラリは木を何回かに分けて作る", async () => {
+  const gh = fakeGitHub(null);
+  const big = {}; for (let i = 0; i < 6; i++) big[`raw/2026120${i}-001.json`] = "x".repeat(1024 * 1024);
+  await V.copyEncrypted({ files: filesOf(big), call: callOf(gh), passphrase: PASS, iterations: FAST });
+  assert.ok(gh.log.filter(x => x.kind === "tree").length >= 2);
+  assert.equal(gh.files().size, 7);
+});

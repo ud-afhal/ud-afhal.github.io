@@ -8,7 +8,7 @@
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
-const crypto = require("node:crypto");
+const { fakeGitHub, fakeHub } = require("./fake-github.js");
 const assert = require("node:assert/strict");
 let playwright;
 try { playwright = require("playwright"); } catch { try { playwright = require(require("node:child_process").execSync("npm root -g").toString().trim() + "/playwright"); } catch { console.log("playwright がないので飛ばします"); process.exit(0); } }
@@ -17,36 +17,6 @@ const CHROME = process.env.CHROME || (fs.existsSync("/usr/bin/google-chrome") ? 
 const TOOLS = path.join(__dirname, "..", "..", "tools");
 const MARK = 12.345;   // 合成の筆跡の座標（平文が漏れていないかをこの値で探す）
 const PASS = "とても 長い 試験用の パスフレーズ";
-
-// ---------- 偽の GitHub（git data API の必要な分だけ） ----------
-function fakeGitHub(seed) {
-  const blobs = new Map(), trees = new Map(), commits = new Map();
-  const log = [];   // 書き込みの記録 { kind, body }
-  const blobOf = buf => { const sha = crypto.createHash("sha1").update(`blob ${buf.length}\0`).update(buf).digest("hex"); blobs.set(sha, buf); return sha; };
-  const treeOf = map => { const sha = crypto.createHash("sha1").update(JSON.stringify([...map].sort())).digest("hex"); trees.set(sha, new Map(map)); return sha; };
-  const commitOf = (tree, parents, message) => { const sha = crypto.createHash("sha1").update(tree + parents.join() + message + Math.random()).digest("hex"); commits.set(sha, { tree, parents, message }); return sha; };
-  let head = commitOf(treeOf(new Map(Object.entries(seed).map(([p, t]) => [p, blobOf(Buffer.from(t))]))), [], "seed");
-  function handle(method, url, body) {
-    const u = new URL(url), p = u.pathname.replace(/^\/repos\/o\/r/, "");
-    let m;
-    if (method === "GET" && p === "/git/ref/heads/main") return { object: { sha: head } };
-    if (method === "GET" && (m = p.match(/^\/git\/commits\/(\w+)$/))) { const c = commits.get(m[1]); return { sha: m[1], tree: { sha: c.tree }, message: c.message, committer: { date: new Date().toISOString() } }; }
-    if (method === "GET" && (m = p.match(/^\/git\/trees\/(\w+)$/))) return { tree: [...trees.get(m[1])].map(([path, sha]) => ({ path, sha, type: "blob", mode: "100644" })), truncated: false };
-    if (method === "GET" && (m = p.match(/^\/git\/blobs\/(\w+)$/))) return { sha: m[1], content: blobs.get(m[1]).toString("base64"), encoding: "base64" };
-    if (method === "POST" && p === "/git/blobs") { log.push({ kind: "blob", body }); return { sha: blobOf(body.encoding === "base64" ? Buffer.from(body.content, "base64") : Buffer.from(body.content)) }; }
-    if (method === "POST" && p === "/git/trees") {
-      log.push({ kind: "tree", body });
-      const map = new Map(body.base_tree ? trees.get(body.base_tree) : []);
-      for (const e of body.tree) { if (e.sha === null) map.delete(e.path); else if (e.sha) map.set(e.path, e.sha); else map.set(e.path, blobOf(Buffer.from(e.content))); }
-      return { sha: treeOf(map) };
-    }
-    if (method === "POST" && p === "/git/commits") { log.push({ kind: "commit", body }); return { sha: commitOf(body.tree, body.parents, body.message) }; }
-    if (method === "PATCH" && p === "/git/refs/heads/main") { if (commits.get(body.sha).parents[0] !== head) return [422, { message: "not fast forward" }]; head = body.sha; return { ref: "refs/heads/main" }; }
-    return [404, { message: "not found " + method + " " + p }];
-  }
-  const files = () => { const t = trees.get(commits.get(head).tree); return new Map([...t].map(([p, s]) => [p, blobs.get(s)])); };
-  return { handle, log, files, head: () => commits.get(head) };
-}
 
 function serve() {
   return new Promise(res => {
@@ -110,7 +80,7 @@ async function main() {
   step("既定では今までどおり（平文・元のメッセージ・暗号化の欄なし）");
 
   // ---- 2. 試験フラグを立てて暗号化を始める ----
-  await page.evaluate(() => { localStorage.setItem("pa.vaultExperimental", "1"); tab = "settings"; render(); });
+  await page.evaluate(() => { localStorage.setItem("pa.vaultExperimental", "1"); tab = "settings"; render(); document.querySelector("#vaultInPlace").open = true; });
   await page.fill("#vaultNew1", PASS); await page.fill("#vaultNew2", PASS); await page.check("#vaultAgree");
   await page.click("[data-vault-act=create]");
   await page.waitForSelector("[data-vault-act=hideCode]", { timeout: 60000 });
@@ -174,5 +144,5 @@ async function main() {
   await browser.close(); server.close();
   console.log("ok");
 }
-module.exports = { fakeGitHub, serve, playwright, CHROME };
+module.exports = { fakeGitHub, fakeHub, serve, playwright, CHROME };
 if (require.main === module) main().catch(e => { console.error(e); process.exit(1); });
