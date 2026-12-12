@@ -632,7 +632,7 @@ function timeKey(iso) {
 class CorrectionIndex {
   constructor(file) {
     this.virtuals = []; this.reads = new Map(); this.numbers = new Map(); this.orientations = new Map();
-    this.excludedPages = new Set(); this.orders = []; this.moves = []; this.titles = new Map();
+    this.excludedPages = new Set(); this.orders = []; this.moves = []; this.merges = []; this.titles = new Map();
     this.excludedNotes = new Set(); this.oks = new Set(); this.invalid = [];
     (file?.items || []).forEach((c, i) => {
       const label = `corrections.json の ${i + 1} 番目`;
@@ -677,6 +677,7 @@ class CorrectionIndex {
         }
         if (c.exclude === true) { this.excludedPages.add(s); used = true; }
         if (c.after != null) { this.orders.push([s, c.after]); used = true; }
+        if (c.into != null) { this.merges.push([s, c.into]); used = true; }
         if (!used) this.invalid.push(`${label}: pageOf に対する指定がありません`);
       } else if ((c.note ?? c.binder) != null) {
         const n = c.note ?? c.binder;
@@ -1647,6 +1648,7 @@ function writeOutput(input, engine, ctx, pinsFile, items) {
   const anchors = new Set([...corrections.orientations.keys(), ...corrections.excludedPages]);
   corrections.orders.forEach(([a, b]) => { anchors.add(a); anchors.add(b); });
   corrections.moves.forEach(([a]) => anchors.add(a));
+  corrections.merges.forEach(([a, b]) => { anchors.add(a); anchors.add(b); });
   const anchorPage = new Map();
   for (const a of anchors) {
     outer: for (const nb of input) for (const s of nb.pages) if (s.strokes.includes(a)) { anchorPage.set(a, s.id); break outer; }
@@ -1709,8 +1711,32 @@ function writeOutput(input, engine, ctx, pinsFile, items) {
     outNotes.push(nb);
   }
 
+  // 訂正 pageOf + into: その Stroke を含むページを、into の Stroke を含むページに合わせる（筆記は時刻順に並べ直す）。
+  // 紙の区切り（宣言・分割）はそのままで、出来上がったページどうしを合わせる。送付・書き出し済みのページは変えない
+  const mergedInto = new Map();
+  const finalPage = pid => { while (mergedInto.has(pid)) pid = mergedInto.get(pid); return pid; };
+  const findOut = pid => { for (const n of outNotes) { const k = n.pages.findIndex(p => p.id === pid); if (k >= 0) return [n, k]; } return null; };
+  for (const [a, b] of corrections.merges) {
+    const pa = anchorPage.get(a) && finalPage(anchorPage.get(a)), pb = anchorPage.get(b) && finalPage(anchorPage.get(b));
+    if (!pa || !pb || pa === pb) continue;
+    const fa = findOut(pa), fb = findOut(pb);
+    if (!fa || !fb) continue;
+    const [na, ka] = fa, [nb2, kb] = fb, A = na.pages[ka], B = nb2.pages[kb];
+    if (A.frozen || A.sent || B.frozen || B.sent) { corrections.invalid.push(`pageOf ${a}: 送付・書き出し済みのページは合わせられません`); continue; }
+    B.strokes = [...new Set([...B.strokes, ...A.strokes])].sort();
+    if (B.number == null && A.number != null) { B.number = A.number; B.numberKey = A.numberKey; }
+    if (B.paper == null && A.paper != null) B.paper = A.paper;
+    if (!orientationFix.has(B.id)) {
+      const sum = new PageSummary(format); for (const id of B.strokes) { const it = items.get(id); if (it) sum.add(it); }
+      const est = sum.evidence.estimate(); B.orientation = est ? est[0] : 0; B.orientationBy = est && est[1] ? "auto" : "auto?";
+    }
+    B.file = fileStem(B, timeZone);
+    na.pages.splice(ka, 1);
+    mergedInto.set(A.id, B.id);
+  }
+
   for (const [a, target] of corrections.moves) {
-    const pid = anchorPage.get(a);
+    const pid = anchorPage.get(a) && finalPage(anchorPage.get(a));
     if (!pid) continue;
     const from = outNotes.findIndex(n => n.pages.some(p => p.id === pid));
     const to = outNotes.findIndex(n => n.id === target);
