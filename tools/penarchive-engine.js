@@ -1256,6 +1256,7 @@ class Engine {
 
   openPlainNote(key, firstNumber) {
     this.closeCurrentPage();
+    firstNumber = this.renumbered(firstNumber, key);
     const id = "n-" + key;
     const title = this.ctx.corrections.titles.get(id) ?? this.nextPlainTitle();
     this.notes.push(newNote(id, title, "plain", PLAIN_BINDER, key));
@@ -1269,6 +1270,7 @@ class Engine {
 
   openLetteredNote(binder, symbol, key, firstNumber) {
     this.closeCurrentPage();
+    firstNumber = this.renumbered(firstNumber, key);
     const id = "n-" + key;
     let n;
     if (this.noteIndex.has(id)) {
@@ -1317,11 +1319,20 @@ class Engine {
     this.stats.events += 1;
   }
 
-  declareNumber(number, f, key) {
+  // 訂正 pageOf + number を宣言の Stroke に付けたもの: その宣言を、書いた番号ではなく訂正の番号として扱う
+  // （読み違えた番号の付け替え。宣言の読みの訂正 read と違い、数字の見本には学習しない）
+  renumbered(number, key) {
+    const r = this.ctx.corrections.numbers.get(key);
+    return r != null && number != null ? r : number;
+  }
+
+  declareNumber(number0, f, key) {
     const st = this.state;
     const pages = this.notes[f].pages;
+    const number = this.renumbered(number0, key);
     let existing = null;
     for (let i = pages.length - 1; i >= 0; i--) if (pages[i].number === number) { existing = pages[i]; break; }
+    if (existing && number !== number0) this.ctx.corrections.invalid.push(`pageOf ${key}: 番号 ${number} は同じノートの前のページにあるため、そのページに続けました`);
     const loc = this.locate(st.current);
     if (existing) {
       if (existing.id !== st.current) this.switchTo(existing.id);
