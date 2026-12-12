@@ -682,6 +682,8 @@ function viewPage(n) {
   if (!p) { sel.page = null; return viewNote(n); }
   const shown = n.pages.filter(vis), si = shown.indexOf(p);
   const key = p.strokes?.[0] || p.created;
+  // 紙に書いた番号（宣言）で付いた番号は、その宣言に訂正を付ける（宣言の意味ごと変わり、あとのページの宣言とぶつからない）
+  const numKey = p.numberKey && !(p.strokes || []).includes(p.numberKey) ? p.numberKey : key;
   const notes = L.notes.filter(x => x.id !== n.id);
   const others = n.pages.filter(x => x.id !== p.id);
   const pinned = p.orientationBy === "pinned" || p.frozen || p.sent;
@@ -695,7 +697,7 @@ function viewPage(n) {
   h += `</div><details class="more"><summary>宣言を足す</summary><div class="bar"><select id="declV" style="max-width:240px">${declOptions()}</select><input id="declIn" size="5" placeholder="Γ3"><button data-act="declare" data-pid="${esc(p.id)}">ここに足す</button></div></details>`;
   h += `</div><div class="side">`;
   h += `<div class="row"><label>作成</label>${fmtTime(keyTime(p.created))}${p.preview ? `<span class="tag" title="保存すると、この内容で manifest を書き直します">変更あり</span>` : ""}</div>`;
-  h += `<div class="row"><label>ページ番号</label><input id="pNum" size="5" value="${esc(p.number || "")}"> <button data-act="number" data-key="${esc(key)}">設定</button></div>`;
+  h += `<div class="row"><label>ページ番号</label><input id="pNum" size="5" value="${esc(p.number || "")}"> <button data-act="number" data-key="${esc(numKey)}">設定</button></div>`;
   const o = p.orientation || 0;
   h += `<div class="row"><label>向き</label><button data-act="orient" data-key="${esc(key)}" data-v="${(o + 270) % 360}" title="左に回す">↺</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 90) % 360}" title="右に回す">↻</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 180) % 360}">上下</button></div>`;
   h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button class="danger" data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
