@@ -1451,8 +1451,13 @@ class Engine {
     this.summaries.set(p.id, summary);
     this.touched.add(p.id);
     const number = ctx.corrections.numbers.get(s.id);
-    if (number != null && !ctx.pins.isPinnedPage(p.id) && p.number == null && !this.notes[loc[0]].pages.some(x => x.number === number)) {
-      p.number = number; p.numberKey = s.id;
+    // 訂正 pageOf + number。宣言で付いた番号（読み違いなど）も置き換える。同じノートの別のページが持つ番号は付けず、警告に出す
+    if (number != null && !ctx.pins.isPinnedPage(p.id) && p.number !== number) {
+      if (this.notes[loc[0]].pages.some(x => x !== p && x.number === number)) {
+        ctx.corrections.invalid.push(`pageOf ${s.id}: 番号 ${number} は同じノートの別のページにあります（先にそのページの番号を変えてください）`);
+      } else {
+        p.number = number; p.numberKey = s.id;
+      }
     }
     st.justDeclared = false;
     st.nextReason = null;
