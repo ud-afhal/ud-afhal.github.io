@@ -693,7 +693,7 @@ function viewPage(n) {
   h += `<input type="range" id="cut" min="0" max="${Math.max(0, nS - 1)}" value="${cut}"><div class="bar" style="margin:4px 0 8px"><span id="cutAt" class="mute" style="font-size:13px">${cutLabel(p)}</span></div>`;
   h += `<div class="bar"><button data-act="split" data-pid="${esc(p.id)}" ${cut > 0 ? "" : "disabled"}>ここから新しいページ</button>`;
   const join = joinAction(n, i);
-  if (join) h += `<button data-act="join" data-pid="${esc(p.id)}" title="${esc(join.label)}">前のページとつなぐ</button>`;
+  if (join) h += `<button data-act="join" data-pid="${esc(p.id)}" title="${esc(join.label)}。つなぐ先は、この紙の直前に書いていたページ">直前に書いたページとつなぐ</button>`;
   h += `</div><details class="more"><summary>宣言を足す</summary><div class="bar"><select id="declV" style="max-width:240px">${declOptions()}</select><input id="declIn" size="5" placeholder="Γ3"><button data-act="declare" data-pid="${esc(p.id)}">ここに足す</button></div></details>`;
   h += `</div><div class="side">`;
   h += `<div class="row"><label>作成</label>${fmtTime(keyTime(p.created))}${p.preview ? `<span class="tag" title="保存すると、この内容で manifest を書き直します">変更あり</span>` : ""}</div>`;
@@ -1260,8 +1260,18 @@ document.addEventListener("click", async ev => {
         if (!isDecl(v)) return toast("例: close・check・01・Γ01・Γ3・12");
         if (!at) return; return stage({ before: at, write: v });
       }
-      const j = joinAction(n, i); if (j) { j.run(); sel.page = n.pages[i - 1].id; renderStaged(); return render(); }
-      return;
+      const j = joinAction(n, i); if (!j) return;
+      // つなぐ先は、編成で「この紙の直前に書いていたページ」。一覧の 1 つ前とは限らない（ゴミ箱のページ・別のノートのこともある）ので、編成し直して確かめる
+      const snap = { add: staged.add.slice(), del: new Set(staged.del) };
+      j.run(); derive();
+      const at0 = p.strokes?.[0], to = at0 && findPage(at0);
+      if (!to || to.page.id === p.id || to.page.excluded) {
+        staged.add = snap.add; staged.del = snap.del; orgKey = null; render();
+        return toast(!to || to.page.id === p.id ? "つなげませんでした（この紙の前に書いたページがありません）"
+          : `つなぐ先（${to.note.title} の ${to.idx + 1} 枚目）がゴミ箱にあります。先にそのページを戻すか、このページを並べ替えてください`, 6000);
+      }
+      sel.note = to.note.id; sel.page = to.page.id; cut = 0; renderStaged(); render();
+      return toast(`${to.note.title} の ${to.idx + 1} 枚目につなぎました（未保存）`, 4000);
     }
     if (d.act === "number") {
       const v = $("#pNum").value.trim(); if (!/^[1-9]\d{0,3}$/.test(v)) return toast("1–9999 の数字");
