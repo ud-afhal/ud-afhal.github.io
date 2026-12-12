@@ -2968,10 +2968,738 @@
   }
 
   // ================================================================
+  // 参考文献データベース（BibTeX）
+  // materials/references.bib に文献をまとめて置き、本文では \cite{キー} と書く。
+  // 本文の \bibliography{...}（または \printbibliography）の位置に、
+  // 引用した文献だけの thebibliography を作って差し込む（AMSalpha 風の書式とラベル）。
+  // どちらもなければ本文の末尾に差し込む。\nocite{キー}・\nocite{*} で引用せずに載せられる。
+  // 本文に手書きの \bibitem があるキーは、手書きのほうを使う。
+  // ================================================================
+
+  const BIB_MONTHS = Object.freeze({
+    jan: "January", feb: "February", mar: "March", apr: "April",
+    may: "May", jun: "June", jul: "July", aug: "August",
+    sep: "September", oct: "October", nov: "November", dec: "December"
+  });
+
+  // BibTeX のテキストを読む。entries はキー → { key, type, fields, start, end, line }。
+  // start・end は元のテキストでのその項目の範囲（管理画面で書き換えるときに使う）。
+  function parseBibTeX(text) {
+    const source = String(text ?? "").replace(/\r\n?/g, "\n");
+    const entries = new Map();
+    const errors = [];
+    const strings = Object.assign(Object.create(null), BIB_MONTHS);
+    let position = 0;
+
+    const lineAt = (index) => source.slice(0, index).split("\n").length;
+
+    function fail(message, index) {
+      const error = new Error(message);
+      error.index = index;
+      throw error;
+    }
+
+    function skipSpace() {
+      while (position < source.length && /\s/.test(source[position])) {
+        position++;
+      }
+    }
+
+    function readIdentifier() {
+      const match = /^[^\s"#%'(),={}]+/.exec(source.slice(position));
+
+      if (!match) {
+        fail("名前が読めません。", position);
+      }
+
+      position += match[0].length;
+      return match[0];
+    }
+
+    // { ... } または " ... " の中身（外側の区切りは除く）
+    function readDelimited() {
+      const open = source[position];
+      const start = position + 1;
+      let depth = 0;
+
+      for (position = start; position < source.length; position++) {
+        const char = source[position];
+
+        if (char === "\\") {
+          position++;
+        } else if (char === "{") {
+          depth++;
+        } else if (char === "}") {
+          if (depth === 0) {
+            if (open === "{") {
+              return source.slice(start, position++);
+            }
+
+            fail("中かっこの対応が取れていません。", position);
+          }
+
+          depth--;
+        } else if (char === "\"" && open === "\"" && depth === 0) {
+          return source.slice(start, position++);
+        }
+      }
+
+      fail("値が閉じられていません。", start - 1);
+    }
+
+    function readValue() {
+      const parts = [];
+
+      for (;;) {
+        skipSpace();
+        const char = source[position];
+
+        if (char === "{" || char === "\"") {
+          parts.push(readDelimited());
+        } else if (/[0-9]/.test(char ?? "")) {
+          const match = /^[0-9]+/.exec(source.slice(position));
+          parts.push(match[0]);
+          position += match[0].length;
+        } else {
+          const name = readIdentifier().toLowerCase();
+
+          if (!(name in strings)) {
+            fail(`@string「${name}」が定義されていません。`, position);
+          }
+
+          parts.push(strings[name]);
+        }
+
+        skipSpace();
+
+        if (source[position] !== "#") {
+          return parts.join("");
+        }
+
+        position++;
+      }
+    }
+
+    function readFields(close) {
+      const fields = Object.create(null);
+
+      for (;;) {
+        skipSpace();
+
+        if (source[position] === ",") {
+          position++;
+          continue;
+        }
+
+        if (source[position] === close) {
+          position++;
+          return fields;
+        }
+
+        if (position >= source.length) {
+          fail("項目が閉じられていません。", position);
+        }
+
+        const name = readIdentifier().toLowerCase();
+        skipSpace();
+
+        if (source[position] !== "=") {
+          fail(`フィールド「${name}」のあとに = がありません。`, position);
+        }
+
+        position++;
+        fields[name] = readValue().replace(/\s+/g, " ").trim();
+        skipSpace();
+
+        if (source[position] !== "," && source[position] !== close) {
+          fail(`フィールド「${name}」のあとに , がありません。`, position);
+        }
+      }
+    }
+
+    while ((position = source.indexOf("@", position)) >= 0) {
+      const start = position;
+      position++;
+
+      try {
+        const type = readIdentifier().toLowerCase();
+        skipSpace();
+        const open = source[position];
+
+        if (open !== "{" && open !== "(") {
+          fail(`@${type} のあとに { がありません。`, position);
+        }
+
+        const close = open === "{" ? "}" : ")";
+
+        if (type === "comment") {
+          if (open === "{") {
+            readDelimited();
+          } else {
+            position = source.indexOf(")", position) + 1 || source.length;
+          }
+          continue;
+        }
+
+        position++;
+
+        if (type === "preamble") {
+          readValue();
+          skipSpace();
+          position++;
+          continue;
+        }
+
+        if (type === "string") {
+          const fields = readFields(close);
+
+          for (const [name, value] of Object.entries(fields)) {
+            strings[name] = value;
+          }
+          continue;
+        }
+
+        skipSpace();
+        const keyMatch = /^[^\s,{}()"#%'=]+/.exec(source.slice(position));
+
+        if (!keyMatch) {
+          fail(`@${type} のキーがありません。`, position);
+        }
+
+        const key = keyMatch[0];
+        position += key.length;
+        skipSpace();
+
+        if (source[position] !== "," && source[position] !== close) {
+          fail(`「${key}」のキーのあとに , がありません。`, position);
+        }
+
+        const fields = readFields(close);
+
+        if (entries.has(key)) {
+          errors.push({
+            line: lineAt(start),
+            key,
+            message: `キー「${key}」が重複しています（後のものを使います）。`
+          });
+        }
+
+        entries.set(key, {
+          key,
+          type,
+          fields,
+          start,
+          end: position,
+          line: lineAt(start)
+        });
+      } catch (error) {
+        errors.push({
+          line: lineAt(error.index ?? start),
+          message: error.message
+        });
+
+        // 次の行頭の @ から読み直す
+        const next = source.indexOf("\n@", start + 1);
+        position = next < 0 ? source.length : next + 1;
+      }
+    }
+
+    return { entries, errors };
+  }
+
+  const BIB_ACCENTS = Object.freeze({
+    "`": "̀", "'": "́", "^": "̂", "~": "̃",
+    "=": "̄", "u": "̆", ".": "̇", "\"": "̈",
+    "r": "̊", "H": "̋", "v": "̌", "d": "̣",
+    "c": "̧", "k": "̨", "b": "̱"
+  });
+
+  const BIB_SYMBOLS = Object.freeze({
+    i: "ı", j: "ȷ", o: "ø", O: "Ø", l: "ł", L: "Ł", ss: "ß",
+    ae: "æ", AE: "Æ", oe: "œ", OE: "Œ", aa: "å", AA: "Å",
+    textendash: "–", textemdash: "—", textquoteright: "’",
+    textquoteleft: "‘", dots: "…", ldots: "…"
+  });
+
+  // 引数をそのまま本文の記法で渡すコマンド（mystyle.js の renderInline が扱えるもの）
+  const BIB_PASS_COMMANDS = new Set([
+    "emph", "textit", "textbf", "texttt", "url", "href", "etalchar"
+  ]);
+
+  // BibTeX の値を本文の記法（renderInline が読めるもの）にする。
+  // 保護用の中かっこを外し、アクセント記号を Unicode に、-- を – にする。$...$ はそのまま。
+  function bibToMarkup(value) {
+    const text = String(value ?? "");
+    let output = "";
+    let index = 0;
+
+    function readArgument() {
+      while (text[index] === " ") index++;
+
+      if (text[index] === "{") {
+        const group = readGroup(text, index);
+
+        if (group) {
+          index = group.end;
+          return group.value;
+        }
+      }
+
+      if (text[index] === "\\") {
+        const match = /^\\([A-Za-z]+|.)/.exec(text.slice(index));
+        index += match[0].length;
+        return match[0];
+      }
+
+      return text[index++] ?? "";
+    }
+
+    while (index < text.length) {
+      const char = text[index];
+
+      if (char === "$") {
+        const display = text[index + 1] === "$";
+        const delimiter = display ? "$$" : "$";
+        let end = index + delimiter.length;
+
+        while (end < text.length) {
+          if (text[end] === "\\") {
+            end += 2;
+          } else if (text.startsWith(delimiter, end)) {
+            break;
+          } else {
+            end++;
+          }
+        }
+
+        end = Math.min(end + delimiter.length, text.length);
+        output += text.slice(index, end);
+        index = end;
+        continue;
+      }
+
+      if (char === "{" || char === "}") {
+        index++;
+        continue;
+      }
+
+      if (text.startsWith("---", index)) {
+        output += "—";
+        index += 3;
+        continue;
+      }
+
+      if (text.startsWith("--", index)) {
+        output += "–";
+        index += 2;
+        continue;
+      }
+
+      if (text.startsWith("``", index) || text.startsWith("''", index)) {
+        output += text[index] === "`" ? "“" : "”";
+        index += 2;
+        continue;
+      }
+
+      if (char !== "\\") {
+        output += char;
+        index++;
+        continue;
+      }
+
+      const match = /^\\([A-Za-z]+|.)/.exec(text.slice(index));
+
+      if (!match) {
+        output += char;
+        index++;
+        continue;
+      }
+
+      const command = match[1];
+      index += match[0].length;
+
+      if (BIB_ACCENTS[command] && (command.length === 1)) {
+        let base = readArgument();
+        // \'{\i} は í にする。置き換えるのはコマンドの文字だけ（\"{o} の o は ø にしない）
+        if (base === "\\i" || base === "\\j") base = base.slice(1);
+        else if (base.startsWith("\\")) base = BIB_SYMBOLS[base.slice(1)] ?? base;
+        output += (base + BIB_ACCENTS[command]).normalize("NFC");
+      } else if (BIB_SYMBOLS[command]) {
+        if (/^[A-Za-z]/.test(command) && text[index] === " ") index++;
+        output += BIB_SYMBOLS[command];
+      } else if (BIB_PASS_COMMANDS.has(command)) {
+        const raw = command === "url" || command === "href";
+        let first = readArgument();
+        first = raw ? first : bibToMarkup(first);
+        output += `\\${command}{${first}}`;
+
+        if (command === "href") {
+          output += `{${bibToMarkup(readArgument())}}`;
+        }
+      } else if (/^[A-Za-z]+$/.test(command)) {
+        // そのほかの英字のコマンドは本文に任せる（未知のものはそのまま表示される）
+        output += match[0];
+      } else {
+        output += match[0];
+      }
+    }
+
+    return output;
+  }
+
+  // 中かっこの外にある区切りで分ける
+  function splitTopLevel(text, pattern) {
+    const parts = [];
+    let depth = 0;
+    let last = 0;
+
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index];
+
+      if (char === "{") depth++;
+      else if (char === "}") depth--;
+      else if (depth === 0) {
+        const match = pattern.exec(text.slice(index));
+
+        if (match && match.index === 0) {
+          parts.push(text.slice(last, index));
+          index += match[0].length - 1;
+          last = index + 1;
+        }
+      }
+    }
+
+    parts.push(text.slice(last));
+    return parts.map((part) => part.trim()).filter(Boolean);
+  }
+
+  // "Last, First" ・ "Last, Jr, First" ・ "First von Last" を読む
+  function parseName(raw) {
+    if (/^others$/i.test(raw.trim())) {
+      return { others: true };
+    }
+
+    const parts = splitTopLevel(raw, /^,/);
+    let first = "";
+    let last = "";
+    let jr = "";
+
+    if (parts.length >= 2) {
+      last = parts[0];
+      first = parts.length >= 3 ? parts[2] : parts[1];
+      jr = parts.length >= 3 ? parts[1] : "";
+    } else {
+      const words = splitTopLevel(raw, /^\s+/);
+      const lastWord = words.length - 1;
+      let von = words.findIndex((word, index) => {
+        return index > 0 && index < lastWord && /^[a-z]/.test(word);
+      });
+
+      if (von < 0) von = lastWord;
+      first = words.slice(0, von).join(" ");
+      last = words.slice(von).join(" ");
+    }
+
+    return { first, last, jr };
+  }
+
+  function bibNames(value) {
+    return splitTopLevel(String(value ?? ""), /^\s+and\s+/i).map(parseName);
+  }
+
+  function formatName(name) {
+    if (name.others) return "";
+    const text = [name.first, name.last].filter(Boolean).join(" ");
+    return bibToMarkup(name.jr ? `${text}, ${name.jr}` : text);
+  }
+
+  function formatNames(names) {
+    const others = names.some((name) => name.others);
+    const list = names.filter((name) => !name.others).map(formatName);
+
+    if (others) return list.join(", ") + " et al.";
+    if (list.length <= 1) return list.join("");
+    if (list.length === 2) return list.join(" and ");
+    return list.slice(0, -1).join(", ") + ", and " + list.at(-1);
+  }
+
+  function plainLetters(markup) {
+    return markup
+      .replace(/\$[^$]*\$/g, "")
+      .replace(/\\[A-Za-z]+/g, "")
+      .replace(/[^\p{L}\p{N}]/gu, "");
+  }
+
+  function bibYear(fields) {
+    const match = /\d{4}/.exec(fields.year || fields.date || "");
+    return match ? match[0] : "";
+  }
+
+  // AMSalpha 型のラベル（Kun11・BLS26 など）。label フィールドがあればそれを使う。
+  function alphaLabel(entry) {
+    const { fields } = entry;
+
+    if (fields.label) {
+      return bibToMarkup(fields.label);
+    }
+
+    const names = bibNames(fields.author || fields.editor || "")
+      .filter((name) => !name.others);
+    const others = /\band\s+others\s*$/i.test(fields.author || fields.editor || "");
+    let stem;
+
+    if (names.length === 1 && !others) {
+      stem = Array.from(plainLetters(bibToMarkup(names[0].last))).slice(0, 3).join("");
+    } else if (names.length > 0) {
+      const initials = names.map((name) => {
+        return Array.from(plainLetters(bibToMarkup(name.last)))[0] || "";
+      });
+      stem = names.length > 4 || others
+        ? initials.slice(0, 3).join("") + "\\etalchar{+}"
+        : initials.join("");
+    } else {
+      const fallback = fields.key || fields.organization || fields.title || entry.key;
+      stem = Array.from(plainLetters(bibToMarkup(fallback))).slice(0, 3).join("");
+    }
+
+    return stem + bibYear(fields).slice(2);
+  }
+
+  function editionText(value) {
+    const edition = bibToMarkup(value).trim();
+    if (!edition) return "";
+    return (/^[A-Z][a-z]/.test(edition)
+      ? edition[0].toLowerCase() + edition.slice(1)
+      : edition) + " ed.";
+  }
+
+  function mrNumber(fields) {
+    const match = /(\d+)/.exec(fields.mrnumber || "");
+    return match ? String(Number(match[1])) : "";
+  }
+
+  // 1件分の本文（\bibitem のあとに続く記法）。AMSalpha の書式に近づける。
+  function formatBibEntry(entry) {
+    const f = entry.fields;
+    const m = (name) => bibToMarkup(f[name] || "").trim();
+    const type = entry.type;
+    const parts = [];
+
+    const authors = formatNames(bibNames(f.author));
+    const editors = formatNames(bibNames(f.editor));
+
+    if (authors) parts.push(authors);
+    else if (editors && type !== "incollection" && type !== "inproceedings") {
+      parts.push(editors + (bibNames(f.editor).length > 1 ? " (eds.)" : " (ed.)"));
+    }
+
+    if (f.title) parts.push(`\\emph{${m("title")}}`);
+
+    const series = () => {
+      const out = [];
+      if (f.series) out.push(m("series"));
+      if (f.volume && type !== "article") out.push(`vol.~${m("volume")}`);
+      else if (f.number && type !== "article" && f.series) out.push(`no.~${m("number")}`);
+      return out;
+    };
+    const publisher = () => [m("publisher"), m("address")].filter(Boolean);
+    const year = bibYear(f);
+    const month = f.month ? m("month") + " " : "";
+
+    if (type === "article") {
+      let journal = m("journal");
+      if (f.volume) journal += ` \\textbf{${m("volume")}}`;
+      if (year) journal += ` (${year})`;
+      if (journal.trim()) parts.push(journal.trim());
+      if (f.number) parts.push(`no.~${m("number")}`);
+      if (f.pages) parts.push(m("pages"));
+    } else if (type === "incollection" || type === "inproceedings" || type === "inbook") {
+      let book = m("booktitle") || (type === "inbook" ? "" : "");
+      if (book && editors) book += ` (${editors}, ${bibNames(f.editor).length > 1 ? "eds." : "ed."})`;
+      if (book) parts.push(book);
+      parts.push(...series(), ...publisher());
+      if (year) parts.push(month + year);
+      if (f.pages) parts.push(`${/[-–,]/.test(f.pages) ? "pp." : "p."}~${m("pages")}`);
+    } else if (type === "book" || type === "proceedings") {
+      if (f.edition) parts.push(editionText(f.edition));
+      parts.push(...series(), ...publisher());
+      if (year) parts.push(month + year);
+    } else if (type === "phdthesis" || type === "mastersthesis") {
+      parts.push(type === "phdthesis" ? "Ph.D. thesis" : "Master's thesis");
+      if (f.school) parts.push(m("school"));
+      if (f.address) parts.push(m("address"));
+      if (year) parts.push(month + year);
+    } else {
+      // misc・unpublished・techreport・online など
+      if (f.howpublished) parts.push(m("howpublished"));
+      if (f.institution) parts.push(m("institution"));
+      if (f.journal) parts.push(m("journal"));
+      if (year) parts.push(month + year);
+    }
+
+    if (f.note) parts.push(m("note"));
+
+    const links = [];
+    const eprint = (f.eprint || "").trim();
+    const archive = (f.archiveprefix || f.eprinttype || "").trim();
+
+    if (eprint && (!archive || /^arxiv$/i.test(archive))) {
+      links.push(`\\href{https://arxiv.org/abs/${eprint}}{arXiv:${eprint}}`);
+    }
+
+    const doi = (f.doi || "").trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "");
+
+    if (doi) {
+      links.push(`\\href{https://doi.org/${doi}}{doi:${doi}}`);
+    }
+
+    const mr = mrNumber(f);
+
+    if (mr) {
+      links.push(`\\href{https://mathscinet.ams.org/mathscinet-getitem?mr=MR${mr}}{MR${mr}}`);
+    }
+
+    const url = (f.url || "").trim();
+
+    if (url && !(doi && url.includes(doi)) && !/mathscinet|arxiv\.org\/abs/i.test(url)) {
+      links.push(`\\url{${url}}`);
+    }
+
+    let body = parts.filter(Boolean).join(", ");
+
+    if (links.length) body += (body ? "; " : "") + links.join(", ");
+
+    return body.replace(/\.$/, "") + ".";
+  }
+
+  // 本文で使えるデータベース（compileDocument の options.bibliography）。
+  // BibTeX の文字列でも、parseBibTeX の結果でもよい。
+  let lastBibText = null;
+  let lastBibDatabase = null;
+
+  function bibliographyDatabase(value) {
+    if (!value) return null;
+    if (value.entries instanceof Map) return value;
+
+    const text = String(value);
+
+    if (text !== lastBibText) {
+      lastBibText = text;
+      lastBibDatabase = parseBibTeX(text);
+    }
+
+    return lastBibDatabase;
+  }
+
+  // 本文中の引用キー（\cite と \nocite、出現順・重複なし）
+  function citationOrder(source) {
+    const keys = [];
+    const pattern = /\\(no)?cite(?:\s*\[[^\]]*\])?\s*\{([^{}]*)\}/g;
+
+    for (const match of source.matchAll(pattern)) {
+      if (isEscaped(source, match.index)) continue;
+
+      for (const key of match[2].split(",")) {
+        const trimmed = key.trim();
+        if (trimmed && !keys.includes(trimmed)) keys.push(trimmed);
+      }
+    }
+
+    return keys;
+  }
+
+  // 同じ長さの空白にする（エディターのソース位置の対応を崩さないため）
+  function blankOut(text) {
+    return text.replace(/[^\n]/g, " ");
+  }
+
+  // 引用した文献から thebibliography を作り、本文に差し込む。
+  function expandBibliography(source, database, issues) {
+    const commandPattern = /\\(?:bibliography|printbibliography|bibliographystyle|nocite)\b\s*(?:\[[^\]]*\])?\s*(?:\{[^{}]*\})?/g;
+    const commands = Array.from(source.matchAll(commandPattern))
+      .filter((match) => !isEscaped(source, match.index));
+
+    const placement = commands.find((match) => {
+      return /^\\(?:bibliography|printbibliography)\b/.test(match[0]);
+    });
+
+    if (!database && !placement) {
+      return source;
+    }
+
+    const manual = new Set(matchedValues(
+      source,
+      /\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^{}]+)\}/g
+    ));
+
+    let keys = citationOrder(source);
+
+    if (keys.includes("*") && database) {
+      keys = [...keys.filter((key) => key !== "*"), ...database.entries.keys()];
+    }
+
+    const wanted = [...new Set(keys)].filter((key) => key !== "*" && !manual.has(key));
+    const found = database
+      ? wanted.filter((key) => database.entries.has(key))
+      : [];
+
+    if (placement && !database) {
+      issues.push("参考文献のデータ（materials/references.bib）を読み込めていません。");
+    }
+
+    // コマンドは同じ長さの空白にして消す
+    let output = source;
+
+    for (const match of commands) {
+      output = output.slice(0, match.index) +
+        blankOut(match[0]) +
+        output.slice(match.index + match[0].length);
+    }
+
+    if (found.length === 0) {
+      return output;
+    }
+
+    const items = found.map((key) => {
+      const entry = database.entries.get(key);
+      return { key, label: alphaLabel(entry), entry };
+    });
+
+    items.sort((a, b) => {
+      const left = plainLetters(a.label).toLowerCase();
+      const right = plainLetters(b.label).toLowerCase();
+      if (left !== right) return left < right ? -1 : 1;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    });
+
+    // 同じラベルには a, b, ... を付ける（AMSalpha と同じ）
+    const counts = new Map();
+    for (const item of items) counts.set(item.label, (counts.get(item.label) || 0) + 1);
+    const seen = new Map();
+    for (const item of items) {
+      if (counts.get(item.label) > 1) {
+        const index = seen.get(item.label) || 0;
+        seen.set(item.label, index + 1);
+        item.label += String.fromCharCode(97 + index);
+      }
+    }
+
+    const block = "\n\\begin{thebibliography}{99}\n" +
+      items.map((item) => {
+        return `\\bibitem[${item.label}]{${item.key}} ${formatBibEntry(item.entry)}`;
+      }).join("\n\n") +
+      "\n\\end{thebibliography}\n";
+
+    const at = placement ? placement.index : output.length;
+
+    return output.slice(0, at) + block + output.slice(at);
+  }
+
+  // ================================================================
   // 診断・変換の入口
   // ================================================================
 
-  function inspectReferences(source) {
+  function inspectReferences(source, hasDatabase = false) {
     const labels = labelsIn(source);
 
     const references = matchedValues(
@@ -3020,7 +3748,9 @@
     for (const key of new Set(citations)) {
       if (!definedBibliography.has(key)) {
         issues.push(
-          `引用キー「${key}」に対応する \\bibitem がありません。`
+          hasDatabase
+            ? `引用キー「${key}」が materials/references.bib にも \\bibitem にもありません。`
+            : `引用キー「${key}」に対応する \\bibitem がありません。`
         );
       }
     }
@@ -3028,7 +3758,13 @@
     return issues;
   }
   function compileDocument(source, previous = [], options = {}) {
-    const clean = normalizeSource(source);
+    const database = bibliographyDatabase(options.bibliography);
+    const bibliographyIssues = [];
+    const clean = expandBibliography(
+      normalizeSource(source),
+      database,
+      bibliographyIssues
+    );
     const context = createContext(clean);
 
     if (options.sourceMap) {
@@ -3079,7 +3815,8 @@
       toggles,
       images: Array.from(new Set(context.images)),
       issues: Array.from(new Set([
-        ...inspectReferences(clean),
+        ...inspectReferences(clean, Boolean(database)),
+        ...bibliographyIssues,
         ...context.issues
       ]))
     };
@@ -3134,8 +3871,11 @@
     `;
   }
 
-  function buildPage(source) {
-    const result = compileDocument(source);
+  // options.bibliography: materials/references.bib の中身（compileDocument と同じ）
+  function buildPage(source, options = {}) {
+    const result = compileDocument(source, [], {
+      bibliography: options.bibliography
+    });
     const site = DEFAULT_SITE;
 
     const titleText = result.meta.title?.text || "無題";
@@ -3257,6 +3997,10 @@ const MystyleRuntime = (${createRuntime.toString()})();
     compileDocument,
     renderDocumentHeading,
     buildPage,
-    escapeHTML
+    escapeHTML,
+    parseBibTeX,
+    formatBibEntry,
+    alphaLabel,
+    citationOrder
   });
 });

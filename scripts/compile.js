@@ -23,7 +23,11 @@ const {
   report
 } = require("./common.js");
 
-const { buildPage, compileDocument } = require("../materials/mystyle.js");
+const {
+  buildPage,
+  compileDocument,
+  parseBibTeX
+} = require("../materials/mystyle.js");
 
 const OUTPUT = path.join(ROOT, "_site");
 const EXCLUDED = new Set(["_site", "node_modules", "scripts", "README.md", "status.json"]);
@@ -48,6 +52,27 @@ const SITEMAP_EXCLUDED_CATEGORIES = new Set(["drafts"]);
 const NOINDEX_CATEGORIES = new Set(["drafts"]);
 // 資料ページの description の最大文字数。
 const DESCRIPTION_LENGTH = 120;
+// 資料で共通に使う参考文献（BibTeX）。本文の \cite{キー} から参照する。
+const REFERENCES_FILE = path.join(ROOT, "materials", "references.bib");
+const REFERENCES_RELATIVE = "materials/references.bib";
+
+// references.bib を読む。読めない項目は警告を出して飛ばす（公開は止めない）。
+function readReferences() {
+  if (!fs.existsSync(REFERENCES_FILE)) {
+    return null;
+  }
+
+  const database = parseBibTeX(readUtf8(REFERENCES_FILE));
+
+  for (const error of database.errors) {
+    report("warning", REFERENCES_RELATIVE, `${error.line}行目: ${error.message}`);
+  }
+
+  console.log(`参考文献を読みました（${database.entries.size}件）。`);
+  return database;
+}
+
+const references = readReferences();
 
 function copyStaticFiles() {
   const sourceDirectories = CATEGORIES.map((category) => {
@@ -178,7 +203,9 @@ function compileSources() {
   for (const { category, file, relative } of sources) {
     try {
       const source = readUtf8(file);
-      const { html, issues, images } = buildPage(source);
+      const { html, issues, images } = buildPage(source, {
+        bibliography: references
+      });
       const outputRelative = relative.replace(TEXT_FILE, ".html");
       const output = path.join(OUTPUT, outputRelative);
       const description = makeDescription(category, source);
@@ -256,7 +283,7 @@ function insertIntoHead(html, tags) {
 // 資料ページの description: 「カテゴリ名：本文の冒頭」。
 // 本文は表題・著者・日付を除いた部分で、数式は TeX のまま残る。
 function makeDescription(category, source) {
-  const { html } = compileDocument(source);
+  const { html } = compileDocument(source, [], { bibliography: references });
   const text = htmlToText(html);
   const chars = Array.from(text);
   const body = chars.length > DESCRIPTION_LENGTH

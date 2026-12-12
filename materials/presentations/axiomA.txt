@@ -192,9 +192,6 @@ $f:=\bigcup_{n<\omega}f_{p_n}$とすれば，$\dom(f)=\bigcup_{n<\omega}\mathrm{
 axiom A forcing notionsの可算台反復はaxiom A forcing posetである．
 \end{theorem}
 
-\begin{thebibliography}{Bau83}
-\bibitem{Bau83} J.~E. Baumgartner, Iterated forcing, in \textit{Surveys in set theory}, 1--59, London Math. Soc. Lecture Note Ser., 87, Cambridge Univ. Press, Cambridge, ; MR0823775
-
-\bibitem{Kos93} P. Koszmider, On coherent families of finite-to-one functions, J. Symbolic Logic \textbf{58} (1993), no.~1, 128--138; MR1217181
-\end{thebibliography}
+\nocite{MR823775,MR1217181}
+\bibliography{references}
 
