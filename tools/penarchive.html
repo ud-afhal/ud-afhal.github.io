@@ -500,6 +500,7 @@ function describe(c) {
     if (c.orientation != null) parts.push(`向き ${c.orientation}°`);
     if (c.exclude) parts.push("外す");
     if (c.after) parts.push(`${pg(c.after)} の後へ`);
+    if (c.into) parts.push(`${pg(c.into)} に合わせる`);
     return `${pg(c.pageOf)}: ${parts.join("・")}`;
   }
   if (c.note && c.title) return `ノート名「${nt(c.note)}」→「${c.title}」`;
@@ -668,7 +669,8 @@ function viewNote(n) {
   h += `<div class="bar"><button data-pick>${picking ? "選択をやめる" : "選択"}</button>`;
   if (picking) h += `<span>${picked.size} 枚</span><button class="danger" data-bulk="trash" ${picked.size ? "" : "disabled"}>ゴミ箱へ</button>
     <select id="bulkTo">${others.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select><button data-bulk="move" ${picked.size ? "" : "disabled"}>移す</button>
-    <select id="bulkRot">${[0, 90, 180, 270].map(r => `<option value="${r}">${r}°</option>`).join("")}</select><button data-bulk="rot" ${picked.size ? "" : "disabled"}>向きをそろえる</button>`;
+    <select id="bulkRot">${[0, 90, 180, 270].map(r => `<option value="${r}">${r}°</option>`).join("")}</select><button data-bulk="rot" ${picked.size ? "" : "disabled"}>向きをそろえる</button>
+    <button data-bulk="merge" ${picked.size >= 2 ? "" : "disabled"} title="選んだページを、いちばん前のページに 1 枚として合わせる">1 枚に合わせる</button>`;
   h += `</div><div class="grid">`;
   n.pages.forEach((p, i) => {
     if (!vis(p)) return;
@@ -703,6 +705,8 @@ function viewPage(n) {
   h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button class="danger" data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
   h += `<div class="row"><details class="more" style="margin:0"><summary>その他</summary>`;
   h += `<div class="row"><label>別のノートへ移す</label><select id="pMove">${notes.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join("")}</select> <button data-act="move" data-key="${esc(key)}">移す</button></div>`;
+  const mates = n.pages.filter(x => x.id !== p.id && vis(x) && x.strokes?.length);
+  if (mates.length) h += `<div class="row"><label>ほかのページと合わせる</label><select id="pMerge">${mates.map(x => `<option value="${esc(x.id)}">${n.pages.indexOf(x) + 1} 枚目${x.number ? `（p.${esc(x.number)}）` : ""}</option>`).join("")}</select> <button data-act="merge" data-pid="${esc(p.id)}">1 枚に合わせる</button></div>`;
   h += `<div class="row"><label>並べ替え</label><select id="pAfter">${others.map(x => `<option value="${esc(x.strokes?.[0] || x.created)}">${n.pages.indexOf(x) + 1} 枚目の後</option>`).join("")}</select> <button data-act="after" data-key="${esc(key)}">移す</button></div>`;
   h += `<div class="row"><label>ファイル</label><button class="link" data-dl-page="${esc(n.id)}|${esc(p.id)}|pdf">PDF</button> <button class="link" data-dl-page="${esc(n.id)}|${esc(p.id)}|svg">SVG</button> ${p.sent || p.frozen ? `<button class="link" data-dl-page="${esc(n.id)}|${esc(p.id)}|replace" title="送付・書き出しのあとで、このページだけを差し替える PDF">差し替え用</button> ` : ""}<span class="mute">${esc(p.file || "")}</span></div>`;
   const src = [...new Set((p.strokes || []).map(id => L.rawOf?.get(id)).filter(Boolean))];
@@ -1224,6 +1228,15 @@ document.addEventListener("click", async ev => {
   if (d.menuMove) return stage({ pageOf: d.key, note: d.menuMove });
   if (d.pickOne) { picking = true; picked.clear(); picked.add(d.pickOne); return render(); }
   if ("pick" in d) { picking = !picking; picked.clear(); return render(); }
+  if (d.bulk === "merge") {
+    const n = L.notes.find(x => x.id === sel.note); const ps = n.pages.filter(p => picked.has(p.id));
+    if (ps.length < 2) return toast("2 枚以上選んでください");
+    if (ps.some(p => p.sent || p.frozen)) return toast("送付・書き出し済みのページは合わせられません");
+    const into = ps[0].strokes?.[0] || ps[0].created;
+    for (const p of ps.slice(1)) staged.add.push({ pageOf: p.strokes?.[0] || p.created, into });
+    picked.clear(); picking = false; renderStaged(); render();
+    return toast(`${ps.length} 枚を ${n.pages.indexOf(ps[0]) + 1} 枚目に合わせました（未保存）`, 4000);
+  }
   if (d.bulk) {
     const n = L.notes.find(x => x.id === sel.note); const ps = n.pages.filter(p => picked.has(p.id));
     const to = $("#bulkTo")?.value, rot = +($("#bulkRot")?.value || 0);
@@ -1286,6 +1299,18 @@ document.addEventListener("click", async ev => {
     }
     if (d.act === "orient") return stage({ pageOf: k, orientation: +d.v });
     if (d.act === "move") return stage({ pageOf: k, note: $("#pMove").value });
+    if (d.act === "merge") {
+      const n = L.notes.find(x => x.id === sel.note), a = n.pages.find(x => x.id === d.pid), b = n.pages.find(x => x.id === $("#pMerge").value);
+      if (!a || !b) return;
+      if (a.sent || a.frozen || b.sent || b.frozen) return toast("送付・書き出し済みのページは合わせられません");
+      // 一覧で前にあるページに、後ろのページを合わせる
+      const [first, second] = n.pages.indexOf(a) < n.pages.indexOf(b) ? [a, b] : [b, a];
+      const kf = first.strokes?.[0] || first.created;
+      staged.add.push({ pageOf: second.strokes?.[0] || second.created, into: kf });
+      renderStaged(); render();
+      const to = findPage(kf); if (to) { sel.note = to.note.id; sel.page = to.page.id; cut = 0; render(); }
+      return toast(`${n.pages.indexOf(second) + 1} 枚目を ${n.pages.indexOf(first) + 1} 枚目に合わせました（未保存）`, 4000);
+    }
     if (d.act === "after") return stage({ pageOf: k, after: $("#pAfter").value });
     if (d.act === "exclude") return stage({ pageOf: k, exclude: true });
   }
