@@ -1261,7 +1261,17 @@ document.addEventListener("click", async ev => {
       const j = joinAction(n, i); if (j) { j.run(); sel.page = n.pages[i - 1].id; renderStaged(); return render(); }
       return;
     }
-    if (d.act === "number") { const v = $("#pNum").value.trim(); if (!/^[1-9]\d{0,3}$/.test(v)) return toast("1–9999 の数字"); return stage({ pageOf: k, number: v }); }
+    if (d.act === "number") {
+      const v = $("#pNum").value.trim(); if (!/^[1-9]\d{0,3}$/.test(v)) return toast("1–9999 の数字");
+      const n = L.notes.find(x => x.id === sel.note), p = n?.pages.find(x => x.id === sel.page);
+      if (p && (p.frozen || p.sent)) return toast("送付・書き出し済みのページの番号は変えられません");
+      if (p && p.number === v) return toast(`すでに ${v} です`);
+      const other = n?.pages.find(x => x !== p && x.number === v);
+      if (other) return toast(`${v} は ${n.pages.indexOf(other) + 1} 枚目の番号です。先にそちらを変えてください`, 5000);
+      // 同じページへの番号の訂正（未保存）は、新しいものに置き換える
+      staged.add = staged.add.filter(c => !(c.pageOf === k && c.number != null && Object.keys(c).length === 2));
+      return stage({ pageOf: k, number: v });
+    }
     if (d.act === "orient") return stage({ pageOf: k, orientation: +d.v });
     if (d.act === "move") return stage({ pageOf: k, note: $("#pMove").value });
     if (d.act === "after") return stage({ pageOf: k, after: $("#pAfter").value });
