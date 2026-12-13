@@ -223,6 +223,15 @@ function ingest(captured, existing, rawNames, { now = Date.now(), timeZone = "As
     seen.add(s.id); fresh.push(s);
   }
   fresh.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // 既存の Stroke との重複。ペン時計を補正した Stroke は ID の時刻が取り込みのたびに変わるので、
+  // ペンの元の時刻（t0）と筆跡のハッシュ（ID の後ろ）で見る
+  const sig = s => `${s.t0}|${String(s.id).split("-").pop()}`;
+  if (fresh.some(s => s.id !== timeKey(s.t0) + "-" + String(s.id).split("-").pop())) {
+    const known = new Set();
+    for (const raw of existing) for (const s of raw.strokes || []) if (s.t0 != null) known.add(sig(s));
+    fresh = fresh.filter(s => { if (known.has(sig(s))) { r.duplicates += 1; return false; } return true; });
+    if (!fresh.length) return r;
+  }
   // 既存の Stroke との重複（同じ ID、または同じ筆跡がリアルタイムとオフラインの両方で届いたもの）
   const loKey = timeKey(keyMs(fresh[0].id) - 5000), hiKey = timeKey(keyMs(fresh.at(-1).id) + 5000) + "~";
   const near = [];
@@ -688,14 +697,22 @@ const AUTO_DELETE_KEY = "pa.pen.autoDelete";
 const autoDelete = () => { try { return localStorage.getItem(AUTO_DELETE_KEY) !== "0"; } catch { return false; } };
 async function deleteImported(link, notes) {
   const deleted = [], kept = [];
-  await host.loadAll(true);   // GitHub の main を読み直す（暗号化したライブラリなら復号して）
   const { L } = host;
-  const rawNames = [...L.files.keys()].filter(p => /^raw\/[^/]+\.json$/.test(p)).map(p => p.slice(4, -5));
-  const timeZone = (L.rawList || []).find(x => x?.timeZone)?.timeZone || "Asia/Tokyo";
+  const unsaved = nt => {
+    const rawNames = [...L.files.keys()].filter(p => /^raw\/[^/]+\.json$/.test(p)).map(p => p.slice(4, -5));
+    const timeZone = (L.rawList || []).find(x => x?.timeZone)?.timeZone || "Asia/Tokyo";
+    return ingest(nt.strokes, L.rawList || [], rawNames, { now: Date.now(), timeZone }).added;
+  };
+  // GitHub の main を読み直す（暗号化したライブラリなら復号して）。保存の直後は古い main が返ることがあるので、合わなければ少し待って読み直す
+  for (let i = 0; i < 3; i++) {
+    if (i) { log("保存したはずの画が見つからないので、少し待って読み直します"); await new Promise(r => setTimeout(r, 3000 * i)); }
+    await host.loadAll(true);
+    if (!notes.some(nt => nt.complete && unsaved(nt) > 0)) break;
+  }
   for (const nt of notes) {
     const id = `${nt.section}.${nt.owner}.${nt.note}`;
     if (!nt.complete) { kept.push({ id, why: "受信が欠けた" }); continue; }
-    const dry = ingest(nt.strokes, L.rawList || [], rawNames, { now: Date.now(), timeZone });
+    const dry = { added: unsaved(nt) };
     if (dry.added > 0) { kept.push({ id, why: `保存を確かめられない ${dry.added} 画` }); log(`ノート ${id}: 保存を確かめられない ${dry.added} 画があるので残します`); continue; }
     const now = await link.peekNote(nt);
     if (now.count !== nt.count || now.total !== nt.total) { kept.push({ id, why: "取り込み中に書き足された" }); log(`ノート ${id}: 取り込み中に書き足されたので残します（${nt.count} → ${now.count} 画）`); continue; }
