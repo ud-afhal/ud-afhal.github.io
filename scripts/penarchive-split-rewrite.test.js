@@ -1,0 +1,53 @@
+// 「ここから新しいページ」（訂正 split）と、書き直しと判定した宣言の要確認の試験。合成の筆跡だけを使う。
+// 実行: node --test scripts/penarchive-split-rewrite.test.js
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const E = require("../tools/penarchive-engine.js");
+
+function strokes() {
+  let seq = 0, t = Date.UTC(2026, 11, 10, 1, 0, 0);
+  const S = [];
+  const mk = (pts, gap = 1500) => { seq++; t += gap; S.push({ id: E.StrokeKey.time(t) + "-" + String(seq).padStart(4, "0"),
+    x: pts.map(p => Math.round(p[0] * 100)), y: pts.map(p => Math.round(p[1] * 100)), dt: pts.map((_, i) => (i ? 20 : 0)), f: pts.map(() => 500), page: { book: 1, page: 1 } }); };
+  const line = (a, b) => Array.from({ length: 11 }, (_, k) => [a[0] + (b[0] - a[0]) * k / 10, a[1] + (b[1] - a[1]) * k / 10]);
+  const body = (y, n) => { for (let i = 0; i < n; i++) mk(line([20 + i * 8, y], [26 + i * 8, y + 3])); };
+  const pause = ms => { t += ms; };
+  return { S, mk, line, body, pause };
+}
+const organize = (S, items) => E.organize({ raws: [{ strokes: S }], corrections: { items }, pins: { frozen: [], sent: [] }, settings: {}, templates: { templates: [] }, timeZone: "Asia/Tokyo" });
+const pagesOf = (r, kind) => r.notes.find(n => n.manifest.kind === kind).manifest.pages.map(p => p.strokes.length);
+
+test("別のノートへ移したページを分けると、分けた後半も移した先に残る", () => {
+  const { S, body, pause } = strokes();
+  body(15, 3); pause(60000);
+  const o = S.length; body(30, 6); pause(60000); body(50, 6);
+  const id = k => S[o + k].id;
+  const base = [{ before: id(0), write: "01" }, { before: id(6), write: "2" }, { pageOf: id(0), note: "misc-2026-12" }];
+  assert.deepEqual(pagesOf(organize(S, base), "misc"), [3, 6]);
+  const r = organize(S, [...base, { before: id(2), split: true }]);
+  assert.deepEqual(pagesOf(r, "misc"), [3, 2, 4]);
+  assert.deepEqual(pagesOf(r, "plain"), [6]);
+  // 分けてから前半だけを移したときは、後半はもとのノートに残る
+  const r2 = organize(S, [{ before: id(0), write: "01" }, { before: id(6), write: "2" }, { before: id(2), split: true }, { pageOf: id(0), note: "misc-2026-12" }]);
+  assert.deepEqual(pagesOf(r2, "misc"), [3, 2]);
+  assert.deepEqual(pagesOf(r2, "plain"), [4, 6]);
+});
+
+test("取り消し線で書き直したと判定した宣言は要確認に出て、ほかの読みの候補を持つ", () => {
+  const { S, mk, line, body, pause } = strokes();
+  mk([[108, 3], [110.5, 3], [109, 7]]); mk(line([107.5, 5], [111.5, 5.2])); mk(line([113, 3], [113, 7]));
+  pause(5000); body(30, 3);
+  const key = S[0].id;
+  const r = organize(S, []);
+  const events = r.notes.flatMap(n => n.manifest.events);
+  const e = events.find(x => x.key === key);
+  assert.ok(e.flags.includes("rewrite"), JSON.stringify(e));
+  const q = r.notes.flatMap(n => n.manifest.pending).find(x => x.kind === "rewrite");
+  assert.equal(q.anchor, key);
+  assert.ok(q.alternatives.length >= 1);
+  // 読みを直すと（記号を替える）、その読みで編成し、要確認は消える
+  const r2 = organize(S, [{ command: key, read: "Δ" + (e.read === "check" ? "1" : e.read) }]);
+  assert.ok(r2.notes.some(n => n.manifest.symbol === "Δ"));
+  assert.ok(!r2.notes.flatMap(n => n.manifest.pending).some(x => x.kind === "rewrite"));
+});

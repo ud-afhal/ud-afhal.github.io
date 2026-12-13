@@ -450,7 +450,7 @@ function rotate(x, y, rot, w, h) {
 }
 // そのページを始めた宣言の、信号ゾーンに書いた筆跡（render.js の commandStrokes と同じ）。ページの絵には入れず、灰色で重ねる
 function zoneMarks(n, page) { return (n?.events || []).filter(e => e.page === page.id && e.source !== "virtual").flatMap(e => e.strokes || []); }
-function pageSVG(page, strokes, rot = page.orientation || 0, from = 0, marks = []) {
+function pageSVG(page, strokes, rot = page.orientation || 0, from = 0, marks = [], to = Infinity) {
   const [pw, ph] = FMT.mm; const ww = rot % 180 ? ph : pw, wh = rot % 180 ? pw : ph;
   const tp = (cx, cy) => rotate(cx * FMT.cell, cy * FMT.cell, rot, pw, ph);
   const tr = (x, y) => tp(x / 100, y / 100);   // raw の座標はセルの 1/100（Core/RawStore.swift）
@@ -469,7 +469,7 @@ function pageSVG(page, strokes, rot = page.orientation || 0, from = 0, marks = [
     const w = 0.25 + 0.35 * Math.min(1, Math.max(0, avg));
     const blue = page.addedFrom && id >= page.addedFrom;
     const pts = st.x.map((x, i) => tr(x, st.y[i]).map(v => v.toFixed(2)).join(",")).join(" ");
-    const color = from > 0 && k >= from ? "#d9480f" : blue ? "#1f4fbf" : "#111";
+    const color = from > 0 && k >= from && k < to ? "#d9480f" : blue ? "#1f4fbf" : "#111";
     s += `<polyline points="${pts}" stroke="${color}" stroke-width="${w.toFixed(2)}"/>`;
   });
   return s + `</g></svg>`;
@@ -691,9 +691,9 @@ function viewPage(n) {
   const pinned = p.orientationBy === "pinned" || p.frozen || p.sent;
   let h = `<div class="bar"><button data-back>← ${esc(n.title)}</button><button data-step="-1" ${si > 0 ? "" : "disabled"}>‹</button><span>${si + 1} / ${shown.length}</span><button data-step="1" ${si < shown.length - 1 ? "" : "disabled"}>›</button></div>`;
   const nS = p.strokes?.length || 0; cut = Math.min(cut, Math.max(0, nS - 1));
-  h += `<div class="detail"><div class="big"><div id="bigSvg">${pageSVG(p, L.strokes, undefined, cut, zoneMarks(n, p))}</div>`;
+  h += `<div class="detail"><div class="big"><div id="bigSvg">${pageSVG(p, L.strokes, undefined, cut, zoneMarks(n, p), splitEnd(p, cut))}</div>`;
   h += `<input type="range" id="cut" min="0" max="${Math.max(0, nS - 1)}" value="${cut}"><div class="bar" style="margin:4px 0 8px"><span id="cutAt" class="mute" style="font-size:13px">${cutLabel(p)}</span></div>`;
-  h += `<div class="bar"><button data-act="split" data-pid="${esc(p.id)}" ${cut > 0 ? "" : "disabled"}>ここから新しいページ</button>`;
+  h += `<div class="bar"><button data-act="split" data-pid="${esc(p.id)}" ${cut > 0 && !pinned ? "" : "disabled"}${pinned ? ` title="送付・書き出し済みのページは分けられません"` : ""}>ここから新しいページ</button>`;
   const join = joinAction(n, i);
   if (join) h += `<button data-act="join" data-pid="${esc(p.id)}" title="${esc(join.label)}。つなぐ先は、この紙の直前に書いていたページ">直前に書いたページとつなぐ</button>`;
   h += `</div><details class="more"><summary>宣言を足す</summary><div class="bar"><select id="declV" style="max-width:240px">${declOptions()}</select><input id="declIn" size="5" placeholder="Γ3"><button data-act="declare" data-pid="${esc(p.id)}">ここに足す</button></div></details>`;
@@ -702,7 +702,7 @@ function viewPage(n) {
   h += `<div class="row"><label>ページ番号</label><input id="pNum" size="5" value="${esc(p.number || "")}"> <button data-act="number" data-key="${esc(numKey)}">設定</button></div>`;
   // この紙に書いた宣言（番号・チェックなど）。読み違い・書き直しを手で読み直す
   const decls = (n.events || []).filter(e => e.page === p.id && e.source === "paper" && e.strokes?.length);
-  if (decls.length) h += `<div class="row"><details class="more" style="margin:0"><summary>この紙の宣言（${decls.length}）</summary>${decls.map(e => `<div style="margin:6px 0"><span>${esc(e.read || "（読めない）")}</span> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${fmtTime(keyTime(e.key))}${e.remark ? " · " + esc(e.remark) : ""}</span>${readUI(e.key, e.read)}</div>`).join("")}</details></div>`;
+  if (decls.length) h += `<div class="row"><details class="more" style="margin:0"><summary>この紙の宣言（${decls.length}）</summary>${decls.map(e => `<div style="margin:6px 0"><span>${esc(e.read || (e.kind === "ignored" ? `無視した${e.recognized ? `（${e.recognized} と読めた）` : ""}` : "（読めない）"))}</span> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${fmtTime(keyTime(e.key))}${e.remark ? " · " + esc(e.remark) : ""}</span>${readUI(e.key, e.read, [e.recognized, ...(e.alternatives || [])].filter(x => x && x !== e.read))}</div>`).join("")}</details></div>`;
   const o = p.orientation || 0;
   h += `<div class="row"><label>向き</label><button data-act="orient" data-key="${esc(key)}" data-v="${(o + 270) % 360}" title="左に回す">↺</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 90) % 360}" title="右に回す">↻</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 180) % 360}">上下</button></div>`;
   h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button class="danger" data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
@@ -718,7 +718,27 @@ function viewPage(n) {
 }
 
 function cutLabel(p) {
-  const id = p.strokes?.[cut]; return id ? fmtTime(keyTime(id)) : "";
+  const id = p.strokes?.[cut]; if (!id) return "";
+  if (cut <= 0) return fmtTime(keyTime(id));
+  const nS = p.strokes.length, end = splitEnd(p, cut), moving = end - cut, stay = nS - end;
+  return `${fmtTime(keyTime(id))} から ${moving} 画を新しいページへ` + (stay > 0 ? `（${keyTime(p.strokes[end]) ? fmtTime(keyTime(p.strokes[end])) : ""} 以降に宣言などで戻って書いた ${stay} 画は、このページに残る）` : "");
+}
+// 「ここから新しいページ」で動く画の終わり（p.strokes の添字）。分けるのは筆記の時刻の位置なので、
+// cut の画から、ほかのページの筆記や宣言をはさまずに続けて書いた画までが新しいページに移る。
+// あとで番号の宣言などでこのページに戻って書いた画は、このページに残る（橙で示す範囲を実際の結果と合わせる）
+let strokeOrder = null, strokeOrderOf = null;
+function splitEnd(p, from) {
+  const ids = p.strokes || [];
+  if (from <= 0 || from >= ids.length) return ids.length;
+  if (strokeOrderOf !== L.notes) {
+    const all = new Set();
+    for (const n of L.notes) { for (const q of n.pages) for (const id of q.strokes || []) all.add(id); for (const e of n.events || []) for (const id of e.strokes || []) all.add(id); }
+    strokeOrder = new Map([...all].sort().map((id, i) => [id, i]));
+    strokeOrderOf = L.notes;
+  }
+  let k = from + 1;
+  while (k < ids.length && strokeOrder.get(ids[k]) === strokeOrder.get(ids[k - 1]) + 1) k++;
+  return k;
 }
 function declOptions() {
   const syms = [...new Set(L.binders.map(b => b.symbol).filter(Boolean))];
@@ -750,11 +770,12 @@ function allPending() {
   return out;
 }
 // 宣言の読みを直せる要確認（anchor が宣言のキー）
-const DECL_PENDING = new Set(["lowConfidence", "longStroke", "newBinder", "pageNumber", "ignoredCommand"]);
+const DECL_PENDING = new Set(["lowConfidence", "longStroke", "newBinder", "pageNumber", "ignoredCommand", "rewrite"]);
 const isDeclPending = q => DECL_PENDING.has(q.kind) && !!q.anchor;
 function pendingDone(q) {
   const cmd = isDeclPending(q);
   return effectiveItems().some(c => c.ok === q.key || (cmd && c.command === q.anchor)
+    || (q.kind === "lateStrike" && c.command != null && (c.command === q.anchor || c.command === q.value))
     || ((q.kind === "overlap" || q.kind === "suspectMerged") && c.split === true && c.before === q.anchor)
     || (q.kind === "orientation" && c.pageOf === q.anchor && c.orientation != null));
 }
@@ -765,28 +786,39 @@ function viewPending() {
   for (const q of items) {
     const cmd = isDeclPending(q);
     const done = pendingDone(q);
-    h += `<tr${done ? ` style="opacity:.45"` : ""}><td>${prevSVG(q.preview, true)}</td><td>${esc(q.note.title)}${q.page ? `<br><button class="link" style="white-space:nowrap" data-goto="${esc(q.note.id)}|${esc(q.page)}">ページ</button>` : ""}</td><td>${esc(q.reason || q.kind)}${q.value ? ` <code>${esc(q.value)}</code>` : ""}</td><td>`;
+    h += `<tr${done ? ` style="opacity:.45"` : ""}><td>${prevSVG(q.preview || (q.anchor && eventOf(q.anchor)?.preview), true)}</td><td>${esc(q.note.title)}${q.page ? `<br><button class="link" style="white-space:nowrap" data-goto="${esc(q.note.id)}|${esc(q.page)}">ページ</button>` : ""}</td><td>${esc(q.reason || q.kind)}${q.value ? ` <code>${esc(q.value)}</code>` : ""}</td><td>`;
     h += `<button data-ok="${esc(q.key)}">このままでよい</button>`;
     if ((q.kind === "overlap" || q.kind === "suspectMerged") && q.anchor)
       h += ` <button data-pend-split="${esc(q.anchor)}" title="${q.kind === "overlap" ? "重ねて書き始めた位置から" : "疑わしい位置から"}新しいページにします">別の紙だった（ここから分ける）</button>`;
     if (q.kind === "orientation" && q.anchor)
       h += `<div class="keys">${[0, 90, 180, 270].map(r => `<button data-pend-orient="${esc(q.anchor)}" data-v="${r}">${r}°</button>`).join("")}</div>`;
-    if (cmd) h += readUI(q.anchor, q.value);
-    // 確定した宣言を後から取り消し線で消した（書き直した）: 消した宣言の読みを手で直せるようにする
+    if (cmd) h += readUI(q.anchor, q.value, q.alternatives);
+    // 確定した宣言を後から取り消し線で消した（書き直した）: 消した宣言の読みと、取り消し線と判定した画そのものの読みを手で直せるようにする
+    // （記号の横棒や派手な重ね書きを取り消し線と取り違えることがある）
     if (q.kind === "lateStrike" && q.value) h += `<div class="mute" style="font-size:12px;margin-top:6px">消した宣言を読み直す</div>` + readUI(q.value, readOf(q.value));
+    if (q.kind === "lateStrike" && q.anchor) h += `<div class="mute" style="font-size:12px;margin-top:6px">取り消し線ではなく、書き直した宣言だった（読みを選ぶ）</div>` + readUI(q.anchor, null, q.alternatives, false);
     h += `</td></tr>`;
   }
   return h + `</table>`;
 }
 
 // 宣言の読みを直す操作（候補・チェック・宣言ではない・手入力）。訂正 command + read
-function readUI(anchor, value) {
-  const cands = [...new Set([value, "check", "none"].filter(Boolean))];
-  let h = `<div class="keys">${cands.map(v => `<button data-read="${esc(anchor)}" data-v="${esc(v)}">${v === "none" ? "宣言ではない" : v === "check" ? "チェック" : esc(v)}</button>`).join("")}</div>`;
+// alternatives: 書き直しと判定したときの、ほかの読み（取り消し線を除かずに読んだもの・前に書いた分も含めて読んだもの）
+// 記号の行: 読みの数字はそのままで、記号だけを替える（Γ3 → Δ3・3 など）。記号の読み違いを 1 回で直す
+function readUI(anchor, value, alternatives = [], withNone = true) {
+  const cands = [...new Set([value, ...(alternatives || []), "check", withNone ? "none" : null].filter(Boolean))];
+  let h = `<div class="keys">${cands.map(v => `<button data-read="${esc(anchor)}" data-v="${esc(v)}"${v === value ? ` title="今の読み"` : ""}>${v === "none" ? "宣言ではない" : v === "check" ? "チェック" : esc(v)}${v === value ? " ✓" : ""}</button>`).join("")}</div>`;
+  const digits = [value, ...(alternatives || [])].map(v => v && E.splitDecl(v)).find(x => x && x[1] !== "")?.[1];
+  if (digits) {
+    const cur = value && E.splitDecl(value)?.[0] || "";
+    h += `<div class="keys" title="数字 ${esc(digits)} はそのままで、記号だけを替える"><span class="mute" style="font-size:12px;align-self:center">記号を変える:</span>${["", ...SYMBOLS].map(x => {
+      const v = x + digits; return `<button data-read="${esc(anchor)}" data-v="${esc(v)}"${v === value ? " disabled" : ""}>${x ? esc(v) : `記号なし（${esc(digits)}）`}</button>`; }).join("")}</div>`;
+  }
   h += `<details class="more"><summary>手で入力</summary><div class="keys">${SYMBOLS.concat("0123456789".split("")).map(k => `<button data-key-in="${esc(anchor)}" data-k="${k}">${k}</button>`).join("")}<button data-key-in="${esc(anchor)}" data-k="⌫">⌫</button></div>`;
   return h + `<input size="6" data-read-in="${esc(anchor)}"> <button data-read="${esc(anchor)}">この読みにする</button></details>`;
 }
-const readOf = key => { for (const n of L.notes) { const e = (n.events || []).find(x => x.key === key); if (e) return e.read; } return null; };
+const eventOf = key => { for (const n of L.notes) { const e = (n.events || []).find(x => x.key === key); if (e) return e; } return null; };
+const readOf = key => eventOf(key)?.read ?? null;
 
 function viewCorr() {
   let h = `<h2>訂正の履歴 <span class="mute" style="font-size:13px;font-weight:400">${L.corr.items.length} 件</span></h2><table><tr><th>#</th><th>内容</th><th></th></tr>`;
@@ -1285,7 +1317,16 @@ document.addEventListener("click", async ev => {
     if (["split", "declare", "join"].includes(d.act)) {
       const n = L.notes.find(x => x.id === sel.note), i = n.pages.findIndex(p => p.id === d.pid), p = n.pages[i];
       const at = p.strokes?.[cut];
-      if (d.act === "split") { if (cut > 0 && at) { stage({ before: at, split: true }); sel.page = "p-" + at; cut = 0; render(); } return; }
+      if (d.act === "split") {
+        if (!(cut > 0 && at) || p.sent || p.frozen) return;
+        const moving = splitEnd(p, cut) - cut;
+        staged.add.push({ before: at, split: true }); renderStaged(); derive();
+        // 分けたページを開く（ページの ID は "p-" + at とは限らず、ノートも同じとは限らないので、編成し直した結果から探す）
+        const to = findPage(at);
+        if (to) { sel.note = to.note.id; sel.page = to.page.id; }
+        cut = 0; render();
+        return toast(to ? `${moving} 画を新しいページ（${to.note.title} の ${to.idx + 1} 枚目）にしました（未保存）` : "分けました（未保存）", 4000);
+      }
       if (d.act === "declare") {
         const v = ($("#declV").value || $("#declIn").value).trim();
         if (!isDecl(v)) return toast("例: close・check・01・Γ01・Γ3・12");
@@ -1337,6 +1378,8 @@ document.addEventListener("click", async ev => {
   if (d.pendOrient) return stage({ pageOf: d.pendOrient, orientation: +d.v });
   if (d.read) { const v = d.v || document.querySelector(`[data-read-in="${CSS.escape(d.read)}"]`).value.trim();
     if (!(v === "none" || v === "check" || /^([ΓΔΘΛΞΠΣΥΦΨΩ])?\d{1,4}$/.test(v) && /\d/.test(v))) return toast("例: Σ3・01・check・none");
+    // 同じ宣言への未保存の読みの訂正は、新しいものに置き換える（記号を何度か替えても 1 件）
+    staged.add = staged.add.filter(c => !(c.command === d.read && c.read != null));
     return stage({ command: d.read, read: v }); }
   if (d.del != null) { const i = +d.del; staged.del.has(i) ? staged.del.delete(i) : staged.del.add(i); renderStaged(); return render(); }
   if (d.unstage != null) { staged.add.splice(+d.unstage, 1); renderStaged(); return render(); }
@@ -1379,7 +1422,7 @@ document.addEventListener("input", e => {
   if (e.target.id !== "cut") return;
   cut = +e.target.value;
   const n = L.notes.find(x => x.id === sel.note), p = n?.pages.find(x => x.id === sel.page); if (!p) return;
-  $("#bigSvg").innerHTML = pageSVG(p, L.strokes, undefined, cut, zoneMarks(n, p));
+  $("#bigSvg").innerHTML = pageSVG(p, L.strokes, undefined, cut, zoneMarks(n, p), splitEnd(p, cut));
   $("#cutAt").textContent = cutLabel(p);
   const b = document.querySelector('[data-act="split"]'); if (b) b.disabled = cut <= 0;
 });
