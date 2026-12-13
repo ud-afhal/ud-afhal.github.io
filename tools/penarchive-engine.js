@@ -670,7 +670,7 @@ class CorrectionIndex {
           if (isDigits(c.number) && !c.number.startsWith("0")) { this.numbers.set(s, c.number); used = true; }
           else { this.invalid.push(`${label}: number は 0 で始まらない数字`); return; }
         }
-        if (c.note != null) { this.moves.push([s, c.note]); used = true; }
+        if (c.note != null) { this.moves.push([s, c.note, i]); used = true; }
         if (c.orientation != null) {
           if (Rotation.all.includes(c.orientation)) { this.orientations.set(s, c.orientation); used = true; }
           else { this.invalid.push(`${label}: orientation は 0 / 90 / 180 / 270`); return; }
@@ -748,6 +748,7 @@ class Engine {
     };
     this.touched = new Set();
     this.summaries = new Map();
+    this.splitOrigin = new Map();     // 訂正 split で作ったページ → { from: 分けたもとのページ, order: 訂正の順 }
     this.epochGapMs = Math.trunc(ctx.settings.epochGapMinutes * 60000);
     this.minGapMs = Math.trunc(ctx.settings.layoutMinGapSeconds * 1000);
     this.stats = { events: 0, outOfRange: 0, recognized: 0 };
@@ -798,7 +799,7 @@ class Engine {
         case "split":
           if (this.state.pendingCommand.length) this.finalizeCommand(false);
           if (this.ctx.pins.eventKeys.has(v.key)) this.applyPinnedEvent(v.key);
-          else this.applySplit(v.key, this.monthOf(v.key));
+          else this.applySplit(v.key, this.monthOf(v.key), v.order);
           break;
         case "write":
           if (this.state.pendingCommand.length) this.finalizeCommand(false);
@@ -879,20 +880,52 @@ class Engine {
     let value = reading.text ?? "check";
     let source = "paper";
     const r = ctx.corrections.reads.get(key);
+    // 書き直し（取り消し線・続けて書いた宣言）と判定したときの、ほかの読み。取り消し線の判定は記号の横棒や重ね書きで誤りやすいので、直す候補に出す
+    const alternatives = r !== undefined ? [] : this.rewriteAlternatives(items, readItems, reading, rotation);
     if (r !== undefined && r !== "none") { value = r; source = "corrected"; }
     else if (reading.cancelled) {
-      this.ignoreCommand(key, items, reading, rotation, month, "取り消し線ですべて消した宣言（なかったことにした）", [], null);
+      this.ignoreCommand(key, items, reading, rotation, month, "取り消し線ですべて消した宣言（なかったことにした）", ["rewrite"], null, alternatives);
       return;
     } else {
       const prev = this.lateStrikeTarget(items, rotation);
       if (prev) {
         const lab = prev.read == null ? "—" : prev.read === "check" ? "チェック" : prev.read;
-        this.ignoreCommand(key, items, reading, rotation, month, `確定した宣言（${lab}）の後から引いた取り消し線`, ["lateStrike"], prev.key);
+        const alts = alternatives.length ? alternatives : this.plainReadings(items, rotation);
+        this.ignoreCommand(key, items, reading, rotation, month, `確定した宣言（${lab}）の後から引いた取り消し線`, ["lateStrike"], prev.key, alts);
         return;
       }
     }
     this.interpret({ value, key, source, items, reading, rotation, time, month, fallbackFrom,
-      superseded: items.length - readItems.length });
+      superseded: items.length - readItems.length, alternatives });
+  }
+
+  /** 取り消し線を除かずに読んだもの（取り消し線と判定した画も字の一部として読む） */
+  plainReadings(items, rotation) {
+    if (!items.length) return [];
+    const { recognizer, fingerprint } = this.ctx.digits.recognizerAt(items[0].id);
+    const k = items.map(x => x.id).join(",") + "|" + rotation + "|" + fingerprint + "|plain";
+    const cache = this.ctx.recognitionCache;
+    let c = cache ? cache.map.get(k) : null;
+    if (cache) cache.used.add(k);
+    if (!c) {
+      const pts = items.map(x => x.writerPoints(rotation, this.ctx.format));
+      this.stats.recognized += 1;
+      const r0 = recognizer.readPlain(pts, items.map(x => x.crossing), this.ctx.settings.digitMaxDistance);
+      c = { text: r0.text, confidence: r0.confidence, isBar: r0.isBar, struck: 0, cancelled: false, isCheckMark: r0.isCheckMark };
+      if (cache) { cache.map.set(k, c); cache.dirty = true; }
+    }
+    return c.text != null ? [c.text] : [];
+  }
+
+  /** 書き直しと判定した宣言の、ほかの読みの候補（重複なし。今の読みは除く） */
+  rewriteAlternatives(items, readItems, reading, rotation) {
+    const rewritten = readItems.length < items.length || reading.struck > 0 || reading.cancelled;
+    if (!rewritten) return [];
+    const out = [];
+    if (readItems.length < items.length) { const all = this.recognize(items, rotation); if (all.text != null) out.push(all.text); }
+    if (reading.struck > 0 || reading.cancelled) out.push(...this.plainReadings(readItems, rotation));
+    if (readItems.length < items.length && (reading.struck > 0 || reading.cancelled)) out.push(...this.plainReadings(items, rotation));
+    return [...new Set(out)].filter(t => t !== reading.text);
   }
 
   /** 1 つのコマンド入力の中で、新しい宣言が始まった位置から後の画 */
@@ -912,10 +945,11 @@ class Engine {
     return items.slice(start);
   }
 
-  ignoreCommand(key, items, reading, rotation, month, remark, flags, cancels) {
+  ignoreCommand(key, items, reading, rotation, month, remark, flags, cancels, alternatives = []) {
     const event = { key, kind: "ignored", source: "paper", strokes: items.map(x => x.id), recognized: reading.text,
       confidence: reading.confidence, rotation, remark, preview: this.preview(items, rotation) };
     if (cancels != null) event.cancels = cancels;
+    if (alternatives.length) event.alternatives = alternatives;
     let target;
     const loc = this.locate(this.state.current);
     if (loc) target = loc[0];
@@ -978,7 +1012,7 @@ class Engine {
   }
 
   /** 宣言を解釈して編成を変える（§4.4.7・§4.5・§4.12.1） */
-  interpret({ value, key, source, items, reading, rotation, time, month, fallbackFrom = null, superseded = 0 }) {
+  interpret({ value, key, source, items, reading, rotation, time, month, fallbackFrom = null, superseded = 0, alternatives = [] }) {
     const st = this.state, ctx = this.ctx;
     const event = { key, kind: "check", source, strokes: items.map(x => x.id), read: value };
     if (reading) { if (reading.text != null) event.recognized = reading.text; event.confidence = reading.confidence; }
@@ -996,6 +1030,9 @@ class Engine {
       flags.push("lowConfidence"); flags.push("bar");
     }
     if (items.some(x => x.length > ctx.settings.longCommandStrokeCells)) flags.push("longStroke");
+    // 書き直し（取り消し線で消した印を除いた・続けて書いた後の宣言だけを読んだ）と判定した。念のため要確認に出す
+    if (source === "paper" && reading && (superseded > 0 || reading.struck > 0)) flags.push("rewrite");
+    if (alternatives.length) event.alternatives = alternatives;
     if (source === "paper" && fallbackFrom != null) {
       if (!flags.includes("lowConfidence")) flags.push("lowConfidence");
       flags.push("rotationFallback");
@@ -1304,15 +1341,19 @@ class Engine {
     return m;
   }
 
-  applySplit(key, month) {
+  applySplit(key, month, order = 0) {
     const st = this.state;
     let n, reason = "manual";
-    if (st.openNote != null && this.noteIndex.has(st.openNote) && !this.isFrozen(st.openNote)) n = this.noteIndex.get(st.openNote);
+    // 分けたページは、分けるもとのページと同じノートに置く（開いているノートと違うことがある）
+    const from = st.current, loc = this.locate(from);
+    if (loc && !this.isFrozen(this.notes[loc[0]].id) && !this.ctx.pins.isPinnedPage(from)) n = loc[0];
+    else if (st.openNote != null && this.noteIndex.has(st.openNote) && !this.isFrozen(st.openNote)) n = this.noteIndex.get(st.openNote);
     else {
       if (st.openNote != null && this.isFrozen(st.openNote)) reason = "late";
       n = this.miscIndex(month, key);
     }
-    this.createPage(n, reason, null, key);
+    const id = this.createPage(n, reason, null, key);
+    if (from != null && id !== from) this.splitOrigin.set(id, { from, order });
     st.justDeclared = true;
     const e = { key, kind: "split", source: "virtual", strokes: [] };
     if (st.current != null) e.page = st.current;
@@ -1564,6 +1605,8 @@ function pendingItems(nb, corrections) {
     if (page != null) o.page = page;
     if (anchor != null) o.anchor = anchor;
     if (value != null) o.value = value;
+    const e = anchor != null ? nb.events.find(x => x.key === anchor) : null;
+    if (e?.alternatives?.length) o.alternatives = e.alternatives;
     out.push(o);
   };
   for (const e of nb.events) {
@@ -1579,6 +1622,11 @@ function pendingItems(nb, corrections) {
     if (flags.has("longStroke")) P("long:" + e.key, "longStroke", e.page, e.key, `長い線が信号ゾーンに触れてコマンドになった可能性（${label}）`, e.read);
     if (flags.has("late")) P("late:" + e.key, "late", e.page, e.key, "書き出し済みのノートの範囲に後から届いた宣言", e.read);
     if (flags.has("lateStrike")) P("strike:" + e.key, "lateStrike", e.page, e.key, e.remark ?? "確定した宣言の後から引いた取り消し線", e.cancels);
+    // 書き直しの判定は、ほかの要確認が出ていない宣言にだけ出す（読みを直す操作は同じなので重ねない）
+    if (flags.has("rewrite") && !["lowConfidence", "longStroke", "newBinder", "noOpening", "pageJump", "leadingZero", "ignored", "late"].some(f => flags.has(f))) {
+      const what = e.kind === "ignored" ? "取り消し線ですべて消した（なかったことにした）" : `取り消し線や続けて書いた分を除いて ${label} と読んだ`;
+      P("rewrite:" + e.key, "rewrite", e.page, e.key, `書き直しと判定した宣言（${what}）。記号・数字の読み違いでないか`, e.read ?? null);
+    }
     if (flags.has("newBinder")) {
       const sym = e.read ? (splitDecl(e.read)?.[0] ?? "") : "";
       P("binder:" + e.key, "newBinder", e.page, e.key, `新しいバインダ ${sym} を作った（記号の読み違いでないか）`, e.read);
@@ -1735,15 +1783,29 @@ function writeOutput(input, engine, ctx, pinsFile, items) {
     mergedInto.set(A.id, B.id);
   }
 
-  for (const [a, target] of corrections.moves) {
+  // 訂正 split で分けたページは、分ける前に付けた「別のノートへ移す」についていく（移した先で分けたのに、もとのノートに戻らないように）
+  const splitChildren = new Map();
+  for (const [id, o] of engine.splitOrigin) {
+    if (!splitChildren.has(o.from)) splitChildren.set(o.from, []);
+    splitChildren.get(o.from).push([id, o.order]);
+  }
+  const followers = (pid, order) => {
+    const out = [];
+    for (const [id, o] of splitChildren.get(pid) || []) if (o > order && !mergedInto.has(id)) out.push(id, ...followers(id, order));
+    return out;
+  };
+  for (const [a, target, order] of corrections.moves) {
     const pid = anchorPage.get(a) && finalPage(anchorPage.get(a));
     if (!pid) continue;
     const from = outNotes.findIndex(n => n.pages.some(p => p.id === pid));
     const to = outNotes.findIndex(n => n.id === target);
     if (from < 0 || to < 0 || from === to || outNotes[from].exported || outNotes[to].exported) continue;
-    const k = outNotes[from].pages.findIndex(p => p.id === pid);
-    const [page] = outNotes[from].pages.splice(k, 1);
-    outNotes[to].pages.push(page);
+    for (const id of [pid, ...followers(pid, order)]) {
+      const k = outNotes[from].pages.findIndex(p => p.id === id);
+      if (k < 0 || (id !== pid && (outNotes[from].pages[k].frozen || outNotes[from].pages[k].sent))) continue;
+      const [page] = outNotes[from].pages.splice(k, 1);
+      outNotes[to].pages.push(page);
+    }
   }
 
   // フォルダ（<バインダ名>/<ノート名>）
@@ -1905,9 +1967,12 @@ function learnDigits(fresh, notes, items, templatesFile, format = A4_LANDSCAPE) 
   const pending = notes.flatMap(n => n.pending || []);
   const findEvent = a => events.find(e => e.key === a || e.strokes[0] === a);
   const labeled = [];
+  let skippedRewrite = 0;
   for (const c of fresh) {
     if (c.command != null && c.read != null && (isLearnable(c.read) || c.read === "check")) {
       const e = findEvent(c.command);
+      // 書き直し（取り消し線・続けて書いた宣言）の筆跡は、どの画が字なのかわからないので見本にしない
+      if (e && (e.flags || []).some(f => f === "rewrite" || f === "lateStrike")) { skippedRewrite += 1; continue; }
       if (e && e.strokes.length) labeled.push([e, c.read]);
     } else if (c.ok != null) {
       const item = pending.find(q => q.key === c.ok);
@@ -1918,7 +1983,7 @@ function learnDigits(fresh, notes, items, templatesFile, format = A4_LANDSCAPE) 
     }
   }
   const templates = clone(templatesFile?.templates || []);
-  const result = { templates, added: 0, skipped: 0 };
+  const result = { templates, added: 0, skipped: skippedRewrite };
   if (!labeled.length) return result;
   const known = new Set(templates.map(t => t.source).filter(x => x != null));
   const learnedCount = new Map();
