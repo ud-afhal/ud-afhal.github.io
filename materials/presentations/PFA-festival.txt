@@ -44,7 +44,7 @@ $\mathrm{PFA}$を満たす$\ZFC$のモデルは，スーパーコンパクト基
 \end{theorem}
 本講演では，この証明の理解を目標とする．
 
-参考とする文献は主に\cite{MR2905394}（強制法の一般論に関して），\cite{MR823775}（反復強制法の定義ならびに一般論に関して），\cite{MR1321144} (スーパーコンパクト基数に関して)，\cite{MR472529}（Laver関数について），\cite{MR1940513}（主定理の直接の証明部分），\cite{blue2026failuresquareuncountablecardinals}（PFAの無矛盾性の下界について）である．
+参考とする文献は主に\cite{zbMATH06065486}（強制法の一般論に関して），\cite{zbMATH03829896}（反復強制法の定義ならびに一般論に関して），\cite{zbMATH00702561} (スーパーコンパクト基数に関して)，\cite{zbMATH03591985}（Laver関数について），\cite{zbMATH01833668}（主定理の直接の証明部分），\cite{blue2026failuresquareuncountablecardinals}（PFAの無矛盾性の下界について）である．
 
 ある程度一般的と思われる定義や記号については断りなく用いているが，口頭で補足するつもりである．
 記号，定義，内容について分からない部分があれば講演者の不手際なので，遠慮なく聞いてください．
@@ -63,7 +63,7 @@ $\ZFC$の（具体的に書き下せる）有限部分$T$で，任意のクラ�
 \[
   \ZFC\proves \be{M}{transitive}\land \ON\subseteq M\land\bigwedge_{\Phi\in T}\Phi^M\to \Psi^M
 \]
-となるものが取れる．これを踏まえて，$(M,\in)\models \ZFC$は$\bigwedge_{\Phi\in T}\Phi^M$によって定式化される．（より具体的な定式化については\cite{MR1321144}のp.33を参照．）
+となるものが取れる．これを踏まえて，$(M,\in)\models \ZFC$は$\bigwedge_{\Phi\in T}\Phi^M$によって定式化される．（より具体的な定式化については\cite{zbMATH00702561}のp.33を参照．）
  \end{remark}
  簡単のため，$M\models \Phi[a_1,\ldots,a_n]\equiv\Phi^M(a_1,\ldots,a_n)$と表す．
  \begin{definition}
@@ -79,7 +79,7 @@ $\ZFC$の（具体的に書き下せる）有限部分$T$で，任意のクラ�
    \[
      \ZFC\proves\left(\bigwedge_{\Phi\in S}j:N\xrightarrow{\prec_\Phi}M\right)\to \left(j:N\xrightarrow{\prec_\Psi}M\right)
   \]
-   となるものが取れる．これを踏まえて，$j:N\xrightarrow{\prec}M$は$\bigwedge_{\Phi\in S}j:N\xrightarrow{\prec_\Phi}M$によって定式化される．（より具体的な定式化については\cite{MR1321144}のp.45を参照．）
+   となるものが取れる．これを踏まえて，$j:N\xrightarrow{\prec}M$は$\bigwedge_{\Phi\in S}j:N\xrightarrow{\prec_\Phi}M$によって定式化される．（より具体的な定式化については\cite{zbMATH00702561}のp.45を参照．）
  \end{remark}
  先に，このような初等埋め込みに関する基本的性質について確認する：
  \begin{proposition}
@@ -481,7 +481,7 @@ $j(\bigtriangleup_{\alpha\in \gamma}X_\alpha)=\set{x\in \power^M_{j(\kappa)}j(\g
   補題\ref{th:fil_to_emb}ならびに\ref{th:emb_to_fil}からただちに従う．
 \end{proof}
 \section{Laver関数}\label{sec:laver}
-ここでは，Richard Laverによって導入された，Laver関数と呼ばれる，スーパーコンパクト基数に関する特別な関数の存在を示す．Laverは\cite{MR472529}において，良い性質を持つforcing posetによる強制法でスーパーコンパクト基数が常に保たれる$\ZFC$のモデルをジェネリック拡大として得るためにこれを導入した．この技法はPFAやその一般化であるSPFA（同値にMM）の無矛盾性を示す際にも，重要な役割を果たしている．
+ここでは，Richard Laverによって導入された，Laver関数と呼ばれる，スーパーコンパクト基数に関する特別な関数の存在を示す．Laverは\cite{zbMATH03591985}において，良い性質を持つforcing posetによる強制法でスーパーコンパクト基数が常に保たれる$\ZFC$のモデルをジェネリック拡大として得るためにこれを導入した．この技法はPFAやその一般化であるSPFA（同値にMM）の無矛盾性を示す際にも，重要な役割を果たしている．
 
 \begin{theorem}[Laver]
 $\kappa$をスーパーコンパクト基数とする．次を満たす関数$f:\kappa\to V_\kappa$（Laver関数という）が存在する：
@@ -621,7 +621,7 @@ $\mathbb{P}_\kappa$が望むforcing posetであるのを示す．
    \item[$\checkmark$] $\be{\mathbb{P}_\kappa}{proper forcing poset}$．特に$\mathbb{P}_\kappa$は$\omega_1$を保つ．
    \item[$\checkmark$] $\be{\mathbb{P}_\kappa}{direct limit of $\mathbb{P}|\kappa$}$かつ$\be{\mathbb{P}_\kappa}{$\kappa$-c.c.}$．特に$\mathbb{P}_\kappa$は$\kappa$が基数であるのを保つ．
           \begin{reason}
-$\kappa$はスーパーコンパクト基数より到達不能基数であるから，$\be{\mathbb{P}_\kappa}{direct limit of $\mathbb{P}|\kappa$}$．また，任意の$\alpha<\kappa$に対して$\mathbb{P}_\alpha\in V_\kappa$より特に$\be{\mathbb{P}_\alpha}{$\kappa$-c.c.}$である．さらに，$\mathbb{P}$は可算台反復より，特に$\kappa$未満のlimit stagesでstationary manyにdirect limitを取っている．故に，delta system lemmaを用いた計算により$\mathbb{P}_\kappa$は$\kappa$-c.c.となる．（詳細については\cite{MR823775} Thm 2.2を参照．）
+$\kappa$はスーパーコンパクト基数より到達不能基数であるから，$\be{\mathbb{P}_\kappa}{direct limit of $\mathbb{P}|\kappa$}$．また，任意の$\alpha<\kappa$に対して$\mathbb{P}_\alpha\in V_\kappa$より特に$\be{\mathbb{P}_\alpha}{$\kappa$-c.c.}$である．さらに，$\mathbb{P}$は可算台反復より，特に$\kappa$未満のlimit stagesでstationary manyにdirect limitを取っている．故に，delta system lemmaを用いた計算により$\mathbb{P}_\kappa$は$\kappa$-c.c.となる．（詳細については\cite{zbMATH03829896} Thm 2.2を参照．）
 \end{reason}
   \item[$\checkmark$] $\mathbb{P}_\kappa\forces\text{``$(\omega_2)^{\check{V}[\dot{G}]}\leq \kappa$''}$
   \begin{reason}

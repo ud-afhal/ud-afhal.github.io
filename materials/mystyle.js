@@ -3468,6 +3468,8 @@
   function editionText(value) {
     const edition = bibToMarkup(value).trim();
     if (!edition) return "";
+    // zbMATH は「The third millennium edition, revised and expanded」のように書く
+    if (/\bedition\b|\bed\.$/i.test(edition)) return edition[0].toLowerCase() + edition.slice(1);
     return (/^[A-Z][a-z]/.test(edition)
       ? edition[0].toLowerCase() + edition.slice(1)
       : edition) + " ed.";
@@ -3493,16 +3495,23 @@
       parts.push(editors + (bibNames(f.editor).length > 1 ? " (eds.)" : " (ed.)"));
     }
 
-    if (f.title) parts.push(`\\emph{${m("title")}}`);
+    // zbMATH の表題は末尾に . が付く（"Set theory."）ので外す
+    if (f.title) parts.push(`\\emph{${m("title").replace(/([^.])\.$/, "$1")}}`);
 
     const series = () => {
       const out = [];
-      if (f.series) out.push(m("series"));
+      // 叢書名は正式名（zbMATH の fseries）を優先。MathSciNet は series が正式名
+      if (f.fseries || f.series) out.push(m(f.fseries ? "fseries" : "series"));
       if (f.volume && type !== "article") out.push(`vol.~${m("volume")}`);
       else if (f.number && type !== "article" && f.series) out.push(`no.~${m("number")}`);
       return out;
     };
-    const publisher = () => [m("publisher"), m("address")].filter(Boolean);
+    // zbMATH は publisher = {Berlin: Springer} の形なので「Springer, Berlin」にする
+    const publisher = () => {
+      const named = /^([^:]+):\s*(.+)$/.exec(m("publisher"));
+      if (named && !f.address) return [named[2], named[1]];
+      return [m("publisher"), m("address")].filter(Boolean);
+    };
     const year = bibYear(f);
     const month = f.month ? m("month") + " " : "";
 
@@ -3531,15 +3540,25 @@
       if (year) parts.push(month + year);
     } else {
       // misc・unpublished・techreport・online など
-      if (f.howpublished) parts.push(m("howpublished"));
+      // zbMATH の論文集の章などは「Surveys in set theory, ... 87, 1-59 (1983).」の形で来る
+      const how = m("howpublished")
+        .replace(/([^.])\.$/, "$1")
+        .replace(/(\d)-(\d)/g, "$1–$2");
+      if (how) parts.push(how);
       if (f.institution) parts.push(m("institution"));
       if (f.journal) parts.push(m("journal"));
-      if (year) parts.push(month + year);
+      if (year && !how.includes(`(${year})`)) parts.push(month + year);
     }
 
     if (f.note) parts.push(m("note"));
 
     const links = [];
+    const zbl = (f.zbl || "").trim().replace(/^zbl\s*/i, "");
+
+    if (/^\d{4}\.\d{5}$/.test(zbl)) {
+      links.push(`\\href{https://zbmath.org/?q=an:${zbl}}{Zbl~${zbl}}`);
+    }
+
     const eprint = (f.eprint || "").trim();
     const archive = (f.archiveprefix || f.eprinttype || "").trim();
 
@@ -3561,7 +3580,7 @@
 
     const url = (f.url || "").trim();
 
-    if (url && !(doi && url.includes(doi)) && !/mathscinet|arxiv\.org\/abs/i.test(url)) {
+    if (url && !(doi && url.includes(doi)) && !/mathscinet|zbmath\.org|arxiv\.org\/abs/i.test(url)) {
       links.push(`\\url{${url}}`);
     }
 

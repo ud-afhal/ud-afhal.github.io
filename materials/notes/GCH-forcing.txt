@@ -105,7 +105,7 @@ $\langle\lambda_\alpha:\alpha\in\mathrm{Ord}\rangle$を再帰的に以下で定�
 \end{enumerate}
 \end{lemma}
 \begin{remark}
-$\langle\lambda_\alpha:\alpha\in\mathrm{Ord}\rangle$がwell-definedであるのは，各$\mathbb{P}_{\lambda_\alpha}$がweakly homogeneousより，zero-one法則が成り立つことによる．（詳しくは\cite[Theorem IV.4.15.]{MR2905394}を参照．）
+$\langle\lambda_\alpha:\alpha\in\mathrm{Ord}\rangle$がwell-definedであるのは，各$\mathbb{P}_{\lambda_\alpha}$がweakly homogeneousより，zero-one法則が成り立つことによる．（詳しくは\cite[Theorem IV.4.15.]{zbMATH06065486}を参照．）
 \end{remark}
 \begin{proof}
 \begin{itemize}
@@ -160,7 +160,7 @@ $\eta<\alpha$を任意に取る．$K_{\lambda_{\eta}}:=K\cap(\lambda_{\eta},\lam
 \[
 \mathbb{P}_{\lambda_\eta}\forces\text{``$\forall \be{X}{$K_{\lambda_{\eta}}$-thin}\exists\be{Y\in\check{V}}{$K_{\lambda_{\eta}}$-thin}(X\subseteq Y)$''}
 \]
-さらに，$\forall \zeta\in[\eta,\alpha)(\mathbb{P}_{\lambda_\zeta}\forces\text{``$\be{\dot{\mathbb{Q}}_{\lambda_\zeta}}{$<\lambda_{\eta+1}$-closed}$''})$．したがって，\cite[Theorem 5.4.]{MR823775}によって，$\mathbb{P}_{\lambda_\alpha}=\mathbb{P}_{\lambda_\eta}*\dot{\mathbb{P}}_{\lambda_\eta,\lambda_\alpha}$について$\mathbb{P}_{\lambda_\eta}\forces\text{``$\be{\dot{\mathbb{P}}_{\lambda_\eta,\lambda_\alpha}}{$<\lambda_{\eta+1}$-closed}$''}$となる．故に，$
+さらに，$\forall \zeta\in[\eta,\alpha)(\mathbb{P}_{\lambda_\zeta}\forces\text{``$\be{\dot{\mathbb{Q}}_{\lambda_\zeta}}{$<\lambda_{\eta+1}$-closed}$''})$．したがって，\cite[Theorem 5.4.]{zbMATH03829896}によって，$\mathbb{P}_{\lambda_\alpha}=\mathbb{P}_{\lambda_\eta}*\dot{\mathbb{P}}_{\lambda_\eta,\lambda_\alpha}$について$\mathbb{P}_{\lambda_\eta}\forces\text{``$\be{\dot{\mathbb{P}}_{\lambda_\eta,\lambda_\alpha}}{$<\lambda_{\eta+1}$-closed}$''}$となる．故に，$
 \mathbb{P}_{\lambda_\alpha}\forces\text{``$\check{V}[\dot{G}_{\lambda_\eta}]^{<\lambda_{\eta+1}}\subseteq \check{V}[\dot{G}_{\lambda_\eta}]$''}$であるから，帰納法の仮定より$
 \forall\xi<\eta(\mathbb{P}_{\lambda_\alpha}\forces\text{``$2^{\lambda_\xi}=\lambda_\xi^+=\lambda_{\xi+1}$''})$．
 
