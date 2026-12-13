@@ -623,7 +623,7 @@ async function viewRefs() {
   const keep = $("#bibIn")?.value || "";
   let h = `<h2>参考文献</h2>`;
   h += `<p class="mute refs-note" style="margin-top:0">資料の本文で <code>\\cite{キー}</code> と書くと、引用した文献だけがその資料の「参考文献」に並びます（書式と [Kun11] のようなラベルは自動）。並べる位置を決めたいときは <code>\\bibliography{references}</code> と書きます。引用せずに載せるときは <code>\\nocite{キー}</code>。</p>`;
-  h += `<div class="refs-form"><textarea id="bibIn" spellcheck="false" placeholder="MathSciNet・arXiv・Google Scholar などの BibTeX を貼り付け（複数可）">${esc(keep)}</textarea>`;
+  h += `<div class="refs-form"><textarea id="bibIn" spellcheck="false" placeholder="zbMATH・arXiv などの BibTeX を貼り付け（複数可）">${esc(keep)}</textarea>`;
   h += `<div class="row"><button class="primary" data-refs-add>追加</button><span class="mute refs-note">同じキーがあれば置き換えます。変更は右上の「保存」で公開されます。</span>`;
   if (staged.has(REFS_PATH)) h += `<button class="link" data-refs-unstage>参考文献の変更をやめる</button>`;
   h += `</div></div>`;

@@ -192,6 +192,6 @@ $f:=\bigcup_{n<\omega}f_{p_n}$とすれば，$\dom(f)=\bigcup_{n<\omega}\mathrm{
 axiom A forcing notionsの可算台反復はaxiom A forcing posetである．
 \end{theorem}
 
-\nocite{MR823775,MR1217181}
+\nocite{zbMATH03829896,zbMATH00238211}
 \bibliography{references}
 

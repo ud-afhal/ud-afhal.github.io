@@ -3,79 +3,111 @@
 % 並べる位置を決めたいときは、本文のその位置に \bibliography{references} と書く
 % （書かなければ本文の末尾）。
 %
-% 追加は、MathSciNet・arXiv・Google Scholar などの「BibTeX」をそのまま貼ればよい
-% （tools/materials.html の「参考文献」から追加・編集・削除もできる）。
+% 追加は、zbMATH Open（各文献の「BibTeX」）や arXiv の BibTeX をそのまま貼ればよい
+% （tools/materials.html の「参考文献」から追加・編集・削除もできる）。MathSciNet のものも使える。
 % ラベル（[Kun11] など）は著者と年から自動で付く。変えたいときは label = {...} を書く。
+% zbMATH のデータにも誤りはある。貼ったら表題の数式などを確かめること。
 
-@incollection{MR823775,
-  AUTHOR = {Baumgartner, James E.},
-  TITLE = {Iterated forcing},
-  BOOKTITLE = {Surveys in set theory},
-  SERIES = {London Math. Soc. Lecture Note Ser.},
-  VOLUME = {87},
-  PAGES = {1--59},
-  PUBLISHER = {Cambridge Univ. Press, Cambridge},
-  YEAR = {1983},
-  MRNUMBER = {823775},
+@misc{zbMATH03829896,
+ author = {Baumgartner, James E.},
+ title = {Iterated forcing},
+ year = {1983},
+ language = {English},
+ howpublished = {Surveys in set theory, {Lond}. {Math}. {Soc}. {Lect}. {Note} {Ser}. 87, 1-59 (1983).},
+ keywords = {03E40,03E35,03E50,03E45,03-02,03E15},
+ zbMATH = {3829896},
+ Zbl = {0524.03040}
+}
+
+@book{zbMATH01833668,
+ author = {Jech, Thomas},
+ title = {Set theory.},
+ edition = {The third millennium edition, revised and expanded},
+ fseries = {Springer Monographs in Mathematics},
+ series = {Springer Monogr. Math.},
+ issn = {1439-7382},
+ isbn = {3-540-44085-2},
+ year = {2003},
+ publisher = {Berlin: Springer},
+ language = {English},
+ doi = {10.1007/3-540-44761-X},
+ keywords = {03-02,03Exx,03-01,03E05,03E45,03E15,03E40,03E50,03E55,03E35,03E60,03E04,03E10,03E17,03E02},
+ zbMATH = {1833668},
+ Zbl = {1007.03002}
+}
+
+@book{zbMATH00702561,
+ author = {Kanamori, Akihiro},
+ title = {The higher infinite: large cardinals in set theory from their beginnings},
+ fseries = {Perspectives in Mathematical Logic},
+ series = {Perspect. Math. Log.},
+ issn = {0172-6641},
+ isbn = {3-540-57071-3},
+ year = {1994},
+ publisher = {Berlin: Springer-Verlag},
+ language = {English},
+ keywords = {03E55,03-02,03E05,03E35,03-03,03E60,03E15},
+ zbMATH = {702561},
+ Zbl = {0813.03034}
+}
+
+@article{zbMATH00238211,
+ author = {Koszmider, Piotr},
+ title = {On coherent families of finite-to-one functions},
+ fjournal = {The Journal of Symbolic Logic},
+ journal = {J. Symb. Log.},
+ issn = {0022-4812},
+ volume = {58},
+ number = {1},
+ pages = {128--138},
+ year = {1993},
+ language = {English},
+ doi = {10.2307/2275329},
+ keywords = {03E40,03E35},
+ zbMATH = {238211},
+ Zbl = {0783.03030}
+}
+
+@book{zbMATH06065486,
+ author = {Kunen, Kenneth},
+ title = {Set theory.},
+ fseries = {Studies in Logic (London)},
+ series = {Stud. Log. (Lond.)},
+ volume = {34},
+ isbn = {978-1-84890-050-9},
+ year = {2011},
+ publisher = {London: College Publications},
+ language = {English},
+ keywords = {03-01,03-02,03E35,03E40,03E45,03E50,03E55,03E57},
+ zbMATH = {6065486},
+ Zbl = {1262.03001}
+}
+
+% 表題の \kappa は zbMATH では \nu になっている（zbMATH 側の誤り）ので直した。
+@article{zbMATH03591985,
+ author = {Laver, Richard},
+ title = {Making the supercompactness of {{\(\kappa\)}} indestructible under {{\(\kappa\)}}-directed closed forcing},
+ fjournal = {Israel Journal of Mathematics},
+ journal = {Isr. J. Math.},
+ issn = {0021-2172},
+ volume = {29},
+ pages = {385--388},
+ year = {1978},
+ language = {English},
+ doi = {10.1007/BF02761175},
+ keywords = {03E55,03E40},
+ zbMATH = {3591985},
+ Zbl = {0381.03039}
 }
 
 @misc{blue2026failuresquareuncountablecardinals,
-  AUTHOR = {Blue, Douglas and Larson, Paul and Sargsyan, Grigor},
-  TITLE = {The failure of square at all uncountable cardinals is weaker than a {W}oodin limit of {W}oodin cardinals},
-  NOTE = {preprint},
-  YEAR = {2026},
-}
-
-@book{MR1940513,
-  AUTHOR = {Jech, Thomas},
-  TITLE = {Set theory},
-  SERIES = {Springer Monographs in Mathematics},
-  EDITION = {Millennium},
-  PUBLISHER = {Springer-Verlag, Berlin},
-  YEAR = {2003},
-  MRNUMBER = {1940513},
-}
-
-@book{MR1321144,
-  AUTHOR = {Kanamori, Akihiro},
-  TITLE = {The higher infinite},
-  SERIES = {Perspectives in Mathematical Logic},
-  NOTE = {Large cardinals in set theory from their beginnings},
-  PUBLISHER = {Springer-Verlag, Berlin},
-  YEAR = {1994},
-  MRNUMBER = {1321144},
-}
-
-@article{MR1217181,
-  AUTHOR = {Koszmider, Piotr},
-  TITLE = {On coherent families of finite-to-one functions},
-  JOURNAL = {J. Symbolic Logic},
-  VOLUME = {58},
-  YEAR = {1993},
-  NUMBER = {1},
-  PAGES = {128--138},
-  MRNUMBER = {1217181},
-}
-
-@book{MR2905394,
-  AUTHOR = {Kunen, Kenneth},
-  TITLE = {Set theory},
-  SERIES = {Studies in Logic (London)},
-  VOLUME = {34},
-  PUBLISHER = {College Publications, London},
-  YEAR = {2011},
-  MRNUMBER = {2905394},
-}
-
-@article{MR472529,
-  AUTHOR = {Laver, Richard},
-  TITLE = {Making the supercompactness of {$\kappa $} indestructible under {$\kappa $}-directed closed forcing},
-  JOURNAL = {Israel J. Math.},
-  VOLUME = {29},
-  YEAR = {1978},
-  NUMBER = {4},
-  PAGES = {385--388},
-  MRNUMBER = {472529},
+      title={The failure of square at all uncountable cardinals is weaker than a Woodin limit of Woodin cardinals}, 
+      author={Douglas Blue and Paul Larson and Grigor Sargsyan},
+      year={2026},
+      eprint={2602.13077},
+      archivePrefix={arXiv},
+      primaryClass={math.LO},
+      url={https://arxiv.org/abs/2602.13077}, 
 }
 
 @misc{MO118913,
@@ -84,68 +116,4 @@
   YEAR = {2013},
   URL = {https://mathoverflow.net/questions/118913/the-canonical-forcing-of-the-gch-and-direct-limits},
   LABEL = {GCH13},
-}
-
-@incollection{zbMATH06741913,
- author = {Moore, Justin and Milovich, David},
- title = {Set mapping reflection},
- booktitle = {Appalachian set theory 2006--2012. Based on the Appalachian set theory workshop series during the period 2006--2012},
- isbn = {978-1-107-60850-4},
- pages = {121--144},
- year = {2013},
- publisher = {Cambridge: Cambridge University Press},
- language = {English},
- keywords = {03E05,03E35},
- zbMATH = {6741913},
- Zbl = {1367.03080}
-}
-
-@article{zbMATH01523600,
- author = {Bagaria, Joan},
- title = {Bounded forcing axioms as principles of generic absoluteness},
- fjournal = {Archive for Mathematical Logic},
- journal = {Arch. Math. Logic},
- issn = {0933-5846},
- volume = {39},
- number = {6},
- pages = {393--401},
- year = {2000},
- language = {English},
- doi = {10.1007/s001530050154},
- keywords = {03E40},
- zbMATH = {1523600},
- Zbl = {0966.03047}
-}
-
-@article{zbMATH03625373,
- author = {Devlin, Keith J. and Shelah, Saharon},
- title = {A weak version of {{\(\lozenge\)}} which follows from {{\(2^{\aleph_0}<2^{\aleph_1}\)}}},
- fjournal = {Israel Journal of Mathematics},
- journal = {Isr. J. Math.},
- issn = {0021-2172},
- volume = {29},
- pages = {239--247},
- year = {1978},
- language = {English},
- doi = {10.1007/BF02762012},
- keywords = {03E45,03E50,03E05,20K20,20A15,20K35},
- zbMATH = {3625373},
- Zbl = {0403.03040}
-}
-
-@article{zbMATH01886041,
- author = {Todorcevic, Stevo},
- title = {Generic absoluteness and the continuum},
- fjournal = {Mathematical Research Letters},
- journal = {Math. Res. Lett.},
- issn = {1073-2780},
- volume = {9},
- number = {4},
- pages = {465--471},
- year = {2002},
- language = {English},
- doi = {10.4310/MRL.2002.v9.n4.a6},
- keywords = {03E50,03E40,03E65},
- zbMATH = {1886041},
- Zbl = {1028.03040}
 }
