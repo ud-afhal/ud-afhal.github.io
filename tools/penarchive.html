@@ -700,6 +700,9 @@ function viewPage(n) {
   h += `</div><div class="side">`;
   h += `<div class="row"><label>作成</label>${fmtTime(keyTime(p.created))}${p.preview ? `<span class="tag" title="保存すると、この内容で manifest を書き直します">変更あり</span>` : ""}</div>`;
   h += `<div class="row"><label>ページ番号</label><input id="pNum" size="5" value="${esc(p.number || "")}"> <button data-act="number" data-key="${esc(numKey)}">設定</button></div>`;
+  // この紙に書いた宣言（番号・チェックなど）。読み違い・書き直しを手で読み直す
+  const decls = (n.events || []).filter(e => e.page === p.id && e.source === "paper" && e.strokes?.length);
+  if (decls.length) h += `<div class="row"><details class="more" style="margin:0"><summary>この紙の宣言（${decls.length}）</summary>${decls.map(e => `<div style="margin:6px 0"><span>${esc(e.read || "（読めない）")}</span> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${fmtTime(keyTime(e.key))}${e.remark ? " · " + esc(e.remark) : ""}</span>${readUI(e.key, e.read)}</div>`).join("")}</details></div>`;
   const o = p.orientation || 0;
   h += `<div class="row"><label>向き</label><button data-act="orient" data-key="${esc(key)}" data-v="${(o + 270) % 360}" title="左に回す">↺</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 90) % 360}" title="右に回す">↻</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 180) % 360}">上下</button></div>`;
   h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button class="danger" data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
@@ -768,16 +771,22 @@ function viewPending() {
       h += ` <button data-pend-split="${esc(q.anchor)}" title="${q.kind === "overlap" ? "重ねて書き始めた位置から" : "疑わしい位置から"}新しいページにします">別の紙だった（ここから分ける）</button>`;
     if (q.kind === "orientation" && q.anchor)
       h += `<div class="keys">${[0, 90, 180, 270].map(r => `<button data-pend-orient="${esc(q.anchor)}" data-v="${r}">${r}°</button>`).join("")}</div>`;
-    if (cmd) {
-      const cands = [...new Set([q.value, "check", "none"].filter(Boolean))];
-      h += `<div class="keys">${cands.map(v => `<button data-read="${esc(q.anchor)}" data-v="${esc(v)}">${v === "none" ? "宣言ではない" : v === "check" ? "チェック" : esc(v)}</button>`).join("")}</div>`;
-      h += `<details class="more"><summary>手で入力</summary><div class="keys">${SYMBOLS.concat("0123456789".split("")).map(k => `<button data-key-in="${esc(q.anchor)}" data-k="${k}">${k}</button>`).join("")}<button data-key-in="${esc(q.anchor)}" data-k="⌫">⌫</button></div>`;
-      h += `<input size="6" data-read-in="${esc(q.anchor)}"> <button data-read="${esc(q.anchor)}">この読みにする</button></details>`;
-    }
+    if (cmd) h += readUI(q.anchor, q.value);
+    // 確定した宣言を後から取り消し線で消した（書き直した）: 消した宣言の読みを手で直せるようにする
+    if (q.kind === "lateStrike" && q.value) h += `<div class="mute" style="font-size:12px;margin-top:6px">消した宣言を読み直す</div>` + readUI(q.value, readOf(q.value));
     h += `</td></tr>`;
   }
   return h + `</table>`;
 }
+
+// 宣言の読みを直す操作（候補・チェック・宣言ではない・手入力）。訂正 command + read
+function readUI(anchor, value) {
+  const cands = [...new Set([value, "check", "none"].filter(Boolean))];
+  let h = `<div class="keys">${cands.map(v => `<button data-read="${esc(anchor)}" data-v="${esc(v)}">${v === "none" ? "宣言ではない" : v === "check" ? "チェック" : esc(v)}</button>`).join("")}</div>`;
+  h += `<details class="more"><summary>手で入力</summary><div class="keys">${SYMBOLS.concat("0123456789".split("")).map(k => `<button data-key-in="${esc(anchor)}" data-k="${k}">${k}</button>`).join("")}<button data-key-in="${esc(anchor)}" data-k="⌫">⌫</button></div>`;
+  return h + `<input size="6" data-read-in="${esc(anchor)}"> <button data-read="${esc(anchor)}">この読みにする</button></details>`;
+}
+const readOf = key => { for (const n of L.notes) { const e = (n.events || []).find(x => x.key === key); if (e) return e.read; } return null; };
 
 function viewCorr() {
   let h = `<h2>訂正の履歴 <span class="mute" style="font-size:13px;font-weight:400">${L.corr.items.length} 件</span></h2><table><tr><th>#</th><th>内容</th><th></th></tr>`;
