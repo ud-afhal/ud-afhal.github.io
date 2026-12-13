@@ -668,9 +668,11 @@ async function runImport(known = null) {
     if (got.error) log("受信が途中で止まりました: " + got.error.message);
     log(`受け取った筆跡: ${got.strokes.length} 画`);
     if (got.strokes.length) {
-      if (!storePending(got.strokes)) log("このブラウザに控えを置けませんでした（容量）。このまま保存します");
+      // 控え（localStorage）は 5 MB ほどしか置けない。置けなくても、受け取った分をそのまま保存する
+      const stored = storePending(got.strokes);
+      if (!stored) log(`このブラウザに控えを置けませんでした（容量。${got.strokes.length} 画）。控えなしで、このまま保存します`);
       ui.phase = "saving"; refresh();
-      await savePending();
+      await savePending(stored ? null : got.strokes);
     } else ui.result = { received: 0, duplicates: 0, added: 0, message: got.error ? "" : "" };
     if (got.error) ui.error = `受信が途中で止まりました（受け取った分は保存しました）: ${got.error.message}。もう一度取り込めば続きを受け取れます。`;
     if (del) {
@@ -779,8 +781,9 @@ function askPin(remaining) {
 }
 
 /** 控えの受信分を、最新の main に 1 つのコミットで保存する（raw と、それに合わせた manifest・レポート） */
-async function savePending() {
-  const pend = loadPending();
+async function savePending(direct = null) {
+  // direct: 控えに置けなかった受信分（控えに前の分が残っていれば、それと合わせて保存する）
+  const pend = direct ? { strokes: (loadPending()?.strokes || []).concat(direct) } : loadPending();
   if (!pend?.strokes?.length) return;
   const { L, E, api, repoPath, nfc } = host;
   const branch = host.branch || "main";
