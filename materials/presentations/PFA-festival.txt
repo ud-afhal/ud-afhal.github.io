@@ -747,25 +747,5 @@ Blue-Larson-Sargsyanによるプレプリント\cite{blue2026failuresquareuncoun
 同じく\cite{blue2026failuresquareuncountablecardinals}のイントロダクションにおいて，当プレプリント内で，$\ZFC+\forall \be{\kappa}{uncountable cardinal}(\neg \square_\kappa)$の無矛盾性がスーパーコンパクト基数の存在の無矛盾性よりもかなり弱いことを示したと述べられている．
 
 
-\begin{thebibliography}{Kun11}
-
-\bibitem[Bau83]{MR823775}
-James~E. Baumgartner, \emph{Iterated forcing}, Surveys in set theory, London Math. Soc. Lecture Note Ser., vol.~87, Cambridge Univ. Press, Cambridge, 1983, pp.~1–59. 
-
-\bibitem[BLS26]{blue2026failuresquareuncountablecardinals}
-Douglas Blue, Paul Larson, and Grigor Sargsyan, \emph{The failure of square at all uncountable cardinals is weaker than a woodin limit of woodin cardinals}, 2026.
-
-\bibitem[Jec03]{MR1940513}
-Thomas Jech, \emph{Set theory}, millennium ed., Springer Monographs in Mathematics, Springer-Verlag, Berlin, 2003. 
-
-\bibitem[Kan94]{MR1321144}
-Akihiro Kanamori, \emph{The higher infinite}, Perspectives in Mathematical Logic, Springer-Verlag, Berlin, 1994, Large cardinals in set theory from their beginnings. 
-
-\bibitem[Kun11]{MR2905394}
-Kenneth Kunen, \emph{Set theory}, Studies in Logic (London), vol.~34, College Publications, London, 2011. 
-
-\bibitem[Lav78]{MR472529}
-Richard Laver, \emph{Making the supercompactness of {$\kappa $} indestructible under {$\kappa $}-directed closed forcing}, Israel J. Math. \textbf{29} (1978), no.~4, 385–388. 
-
-\end{thebibliography}
+\bibliography{references}
 

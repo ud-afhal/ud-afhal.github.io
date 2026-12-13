@@ -93,6 +93,16 @@ tr.put td { background:var(--soft); }
 @media (prefers-color-scheme: dark) { #rowMenu { background:#1c1c1e; } #rowMenu button { color:#f2f2f7; } #rowMenu button:hover { background:#2c2c2e; } }
 tr[data-row-menu] { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
 .status-form { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+/* 参考文献 */
+#bibIn { width:100%; min-height:9em; font:13px/1.45 ui-monospace, Menlo, Consolas, monospace; border:1px solid var(--line); border-radius:9px; padding:8px 10px; background:var(--card, #fff); color:inherit; }
+.refs-form { display:flex; flex-direction:column; gap:8px; margin-bottom:8px; }
+.refs-form .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+table.refs td:nth-child(1) { width:auto; white-space:nowrap; }
+table.refs td:nth-child(2) { width:auto; min-width:0; }
+table.refs td:nth-child(3) { white-space:normal; min-width:16em; }
+table.refs td:nth-child(3) p { margin:0; }
+table.refs td:nth-child(4) { font-size:13px; white-space:normal; }
+.refs-note { font-size:13px; }
 </style>
 <script>
 // アプリ風の見た目（2026-12-08 に決定）
@@ -151,6 +161,7 @@ html.app #msg { border-radius:12px; padding:10px 18px; box-shadow:0 6px 20px rgb
     <button data-tab="drafts">下書き</button>
     <button data-tab="trash">ゴミ箱</button>
     <button data-tab="status">近況</button>
+    <button data-tab="refs">参考文献</button>
   </nav>
   <div class="grow"></div>
   <div id="staged"><span id="stagedN"></span><button id="discard">破棄</button><button class="primary" id="save">保存</button></div>
@@ -297,7 +308,7 @@ async function commit(R, changes, message) {
 }
 
 // ---------- 状態 ----------
-const S = { site: null, drafts: null, draftsError: "", meta: new Map() };   // meta: sha → { title, date }
+const S = { site: null, drafts: null, draftsError: "", meta: new Map(), refs: null };   // meta: sha → { title, date }
 const staged = new Map();   // 公開側の保存していない変更: path → { bytes, replace } または { del: true }
 let tab = "site", busy = false;
 
@@ -305,6 +316,8 @@ async function loadAll() {
   $("#reload").disabled = true;
   try {
     S.site = await loadRepo("site");
+    const refsSha = S.site.files.get(REFS_PATH);
+    S.refs = refsSha ? utf8(await blob("site", refsSha)) : null;
     S.drafts = null; S.draftsError = "";
     if (ready("drafts")) { try { S.drafts = await loadRepo("drafts"); } catch (e) { S.draftsError = e.message; } }
     // 表題と日付（.txt だけ）
@@ -327,6 +340,7 @@ function render() {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   renderStaged();
   if (tab === "status") return void viewStatus();
+  if (tab === "refs") return void viewRefs();
   $("#app").innerHTML = tab === "drafts" ? viewDrafts() : tab === "trash" ? viewTrash() : viewSite();
 }
 function metaCells(sha) {
@@ -502,7 +516,7 @@ async function save() {
   busy = true; $("#save").disabled = true;
   try {
     const changes = [...staged].map(([path, st]) => st.del ? { path, del: true } : { path, bytes: st.bytes });
-    const words = [...staged].map(([p, st]) => `${st.del ? "削除" : "追加"} ${base(p)}`);
+    const words = [...staged].map(([p, st]) => p === REFS_PATH ? "参考文献を更新" : `${st.del ? "削除" : "追加"} ${base(p)}`);
     const message = "資料: " + (words.length > 3 ? `${words.slice(0, 3).join("・")} ほか${words.length - 3}件` : words.join("・"));
     await commit(S.site, changes, message);
     staged.clear();
@@ -515,6 +529,7 @@ async function save() {
 // ---------- 近況 ----------
 // 公開側の status.json（新しい順の [{ at, text }]）。トップページには最新の1件が出る。過去の分も残す
 const STATUS_PATH = "status.json";
+const REFS_PATH = "materials/references.bib";
 async function readStatus() {
   const sha = S.site.files.get(STATUS_PATH); if (!sha) return [];
   try { const v = JSON.parse(utf8(await blob("site", sha)) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
@@ -550,6 +565,123 @@ async function postStatus() {
     toast("公開しました。数分でトップページに出ます", 5000);
   } catch (e) { fail("公開できません: " + e.message); }
   finally { busy = false; try { await loadAll(); } catch (e) { fail(e.message); } render(); }
+}
+
+
+// ---------- 参考文献 ----------
+// 公開側の materials/references.bib（BibTeX）。資料の本文で \cite{キー} と書くと、
+// 引用した文献だけが資料の「参考文献」に並ぶ（materials/mystyle.js が作る）。
+// 追加・編集・削除はほかの公開側の変更と同じく、ためておいて「保存」で1コミットにする。
+const REFS_HEADER = "% 資料の参考文献。本文では \\cite{キー} と書く（書式とラベルは自動）。\n";
+function refsText() {
+  const st = staged.get(REFS_PATH);
+  if (st && !st.del) return utf8(st.bytes) ?? "";
+  return S.refs ?? "";
+}
+function stageRefs(text) {
+  if (text === (S.refs ?? "")) staged.delete(REFS_PATH);
+  else staged.set(REFS_PATH, { bytes: new TextEncoder().encode(text) });
+  render();
+}
+// 資料ごとの引用キー（公開側の materials/ と下書きの drafts/ の .txt）
+async function citationUsage() {
+  const usage = new Map(), manual = new Map(), lists = [];
+  if (S.site) for (const [p, sha] of S.site.files) if (p.startsWith("materials/") && isText(p)) lists.push(["site", p, sha]);
+  if (S.drafts) for (const [p, sha] of S.drafts.files) if (p.startsWith(DRAFT_DIR) && isText(p)) lists.push(["drafts", p, sha]);
+  await Promise.all(lists.map(async ([n, p, sha]) => {
+    const t = utf8(await blob(n, sha)); if (t === null) return;
+    const where = (n === "drafts" ? "下書き: " : "") + base(p);
+    const own = new Set([...t.matchAll(/\\bibitem(?:\s*\[[^\]]*\])?\s*\{([^{}]+)\}/g)].map(m => m[1].trim()));
+    for (const key of Mystyle.citationOrder(t)) {
+      if (key === "*") continue;
+      if (own.has(key)) { if (!manual.has(key)) manual.set(key, []); manual.get(key).push(where); continue; }
+      if (!usage.has(key)) usage.set(key, []);
+      usage.get(key).push(where);
+    }
+  }));
+  return usage;
+}
+// 文献一覧の表示（資料と同じ変換。数式は TeX のまま）
+function renderRefEntries(text) {
+  const out = new Map();
+  try {
+    const html = Mystyle.compileDocument("\\nocite{*}\\bibliography{references}", [], { bibliography: text }).html;
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    for (const li of doc.querySelectorAll("li.bibliography-entry")) {
+      li.querySelector(".backref")?.remove();
+      out.set(li.id.replace(/^bib-/, ""), { label: li.querySelector(".bib-label")?.textContent || "", html: li.querySelector(".bib-content")?.innerHTML || "" });
+    }
+  } catch (e) { console.error(e); }
+  return out;
+}
+async function viewRefs() {
+  const text = refsText();
+  const usage = await citationUsage();
+  if (tab !== "refs") return;
+  const db = Mystyle.parseBibTeX(text);
+  const shown = renderRefEntries(text);
+  const keep = $("#bibIn")?.value || "";
+  let h = `<h2>参考文献</h2>`;
+  h += `<p class="mute refs-note" style="margin-top:0">資料の本文で <code>\\cite{キー}</code> と書くと、引用した文献だけがその資料の「参考文献」に並びます（書式と [Kun11] のようなラベルは自動）。並べる位置を決めたいときは <code>\\bibliography{references}</code> と書きます。引用せずに載せるときは <code>\\nocite{キー}</code>。</p>`;
+  h += `<div class="refs-form"><textarea id="bibIn" spellcheck="false" placeholder="MathSciNet・arXiv・Google Scholar などの BibTeX を貼り付け（複数可）">${esc(keep)}</textarea>`;
+  h += `<div class="row"><button class="primary" data-refs-add>追加</button><span class="mute refs-note">同じキーがあれば置き換えます。変更は右上の「保存」で公開されます。</span>`;
+  if (staged.has(REFS_PATH)) h += `<button class="link" data-refs-unstage>参考文献の変更をやめる</button>`;
+  h += `</div></div>`;
+  if (db.errors.length) h += `<p class="warn refs-note">references.bib を読めないところがあります: ${db.errors.map(e => esc(`${e.line}行目 ${e.message}`)).join("、")}</p>`;
+  const missing = [...usage].filter(([key]) => !db.entries.has(key));
+  if (missing.length) {
+    h += `<p class="warn refs-note">登録されていない引用キー: ${missing.map(([key, files]) => `<code>${esc(key)}</code>（${esc(files.join("・"))}）`).join("、")}</p>`;
+  }
+  if (!db.entries.size) { $("#app").innerHTML = h + `<p class="mute">まだありません</p>`; return; }
+  const rows = [...db.entries.values()].map(e => ({ e, label: shown.get(e.key)?.label || "" }))
+    .sort((a, b) => a.label.localeCompare(b.label, "en") || a.e.key.localeCompare(b.e.key));
+  h += `<table class="refs"><tr><th>ラベル</th><th>キー</th><th>文献</th><th>引用している資料</th><th></th></tr>`;
+  for (const { e, label } of rows) {
+    const used = usage.get(e.key) || [];
+    h += `<tr><td>${esc(label)}</td><td><button class="link" data-ref-copy="${esc(e.key)}" title="\\cite{…} をコピー"><code>${esc(e.key)}</code></button></td>`;
+    h += `<td>${shown.get(e.key)?.html || `<span class="mute">（表示できません）</span>`}</td>`;
+    h += `<td>${used.length ? esc(used.join("・")) : `<span class="mute">なし</span>`}</td>`;
+    h += `<td class="act"><button data-ref-edit="${esc(e.key)}">編集</button>`;
+    h += `<button class="danger" data-ref-del="${esc(e.key)}" ${used.length ? `disabled title="引用している資料があります"` : ""}>削除</button></td></tr>`;
+  }
+  $("#app").innerHTML = h + `</table>`;
+}
+async function addRefs() {
+  const input = $("#bibIn").value.replace(/\r\n?/g, "\n");
+  if (!input.trim()) return toast("BibTeX を貼り付けてください");
+  const pasted = Mystyle.parseBibTeX(input);
+  if (pasted.errors.length) return toast("読めません: " + pasted.errors.map(e => `${e.line}行目 ${e.message}`).join("、"), 8000, true);
+  if (!pasted.entries.size) return toast("@article{…} などの項目が見つかりません", 5000, true);
+  let text = refsText() || REFS_HEADER;
+  const current = Mystyle.parseBibTeX(text);
+  const replaced = [...pasted.entries.keys()].filter(k => current.entries.has(k));
+  if (replaced.length && !confirm(`次のキーはすでにあります。置き換えますか:\n${replaced.join("\n")}`)) return;
+  for (const entry of pasted.entries.values()) {
+    const raw = input.slice(entry.start, entry.end).trim();
+    const old = Mystyle.parseBibTeX(text).entries.get(entry.key);
+    text = old ? text.slice(0, old.start) + raw + text.slice(old.end) : text.replace(/\s*$/, "\n\n") + raw + "\n";
+  }
+  $("#bibIn").value = "";
+  stageRefs(text);
+  toast(`${pasted.entries.size} 件を追加しました（未保存）。資料では ${[...pasted.entries.keys()].map(k => `\\cite{${k}}`).join(" ")}`, 6000);
+}
+function editRef(key) {
+  const text = refsText(), e = Mystyle.parseBibTeX(text).entries.get(key);
+  if (!e) return;
+  const box = $("#bibIn");
+  box.value = text.slice(e.start, e.end);
+  box.focus(); box.scrollIntoView({ block: "center" });
+  toast("直してから「追加」を押すと置き換えます（キーを変えると別の文献として追加されます）", 5000);
+}
+function deleteRef(key) {
+  const text = refsText(), e = Mystyle.parseBibTeX(text).entries.get(key);
+  if (!e || !confirm(`「${key}」を削除しますか（未保存）`)) return;
+  stageRefs(text.slice(0, e.start).replace(/\n*$/, "\n") + text.slice(e.end).replace(/^\s*\n/, "\n"));
+}
+async function copyCite(key) {
+  const cite = `\\cite{${key}}`;
+  try { await navigator.clipboard.writeText(cite); toast(`${cite} をコピーしました`); }
+  catch { prompt("コピーしてください", cite); }
 }
 
 // ---------- 移動（下書き ⇄ 公開） ----------
@@ -636,7 +768,7 @@ async function view(name, path) {
   }
   const text = utf8(bytes);
   if (text === null) { body.innerHTML = `<p class="other warn">UTF-8 ではありません</p>`; return; }
-  const doc = new DOMParser().parseFromString(Mystyle.buildPage(text.replace(/\r\n?/g, "\n")).html, "text/html");
+  const doc = new DOMParser().parseFromString(Mystyle.buildPage(text.replace(/\r\n?/g, "\n"), { bibliography: refsText() }).html, "text/html");
   for (const img of doc.querySelectorAll("img[src]")) {
     const src = img.getAttribute("src");
     if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith("/")) continue;
@@ -663,6 +795,11 @@ document.addEventListener("click", async ev => {
   try {
     if (d.view) { const i = d.view.indexOf("|"); return await view(d.view.slice(0, i), d.view.slice(i + 1)); }
     if ("statusPost" in d) return await postStatus();
+    if ("refsAdd" in d) return await addRefs();
+    if (d.refEdit) return editRef(d.refEdit);
+    if (d.refDel) return deleteRef(d.refDel);
+    if (d.refCopy) return copyCite(d.refCopy);
+    if ("refsUnstage" in d) { staged.delete(REFS_PATH); return render(); }
     if (d.add) return await addFile(d.add);
     if (d.unstage) { staged.delete(d.unstage); return render(); }
     if (d.toDrafts) return await toDrafts(d.toDrafts);

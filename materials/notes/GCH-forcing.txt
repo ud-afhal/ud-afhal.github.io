@@ -2,7 +2,7 @@
 \date{2026-10-30}
 \author{Ud.afhal}
 本ノートの内容はfolkloreと推測されますが，適切な参考文献（該当の証明の書かれた文献）を記載できておりません．
-執筆に際しては，\cite{GCH13}において提示された定義を参考に証明を与えています．
+執筆に際しては，\cite{MO118913}において提示された定義を参考に証明を与えています．
 
 \section{復習}
 $\be{\kappa}{regular}$とする．
@@ -105,7 +105,7 @@ $\langle\lambda_\alpha:\alpha\in\mathrm{Ord}\rangle$を再帰的に以下で定�
 \end{enumerate}
 \end{lemma}
 \begin{remark}
-$\langle\lambda_\alpha:\alpha\in\mathrm{Ord}\rangle$がwell-definedであるのは，各$\mathbb{P}_{\lambda_\alpha}$がweakly homogeneousより，zero-one法則が成り立つことによる．（詳しくは\cite[Theorem IV.4.15.]{Kun11}を参照．）
+$\langle\lambda_\alpha:\alpha\in\mathrm{Ord}\rangle$がwell-definedであるのは，各$\mathbb{P}_{\lambda_\alpha}$がweakly homogeneousより，zero-one法則が成り立つことによる．（詳しくは\cite[Theorem IV.4.15.]{MR2905394}を参照．）
 \end{remark}
 \begin{proof}
 \begin{itemize}
@@ -160,7 +160,7 @@ $\eta<\alpha$を任意に取る．$K_{\lambda_{\eta}}:=K\cap(\lambda_{\eta},\lam
 \[
 \mathbb{P}_{\lambda_\eta}\forces\text{``$\forall \be{X}{$K_{\lambda_{\eta}}$-thin}\exists\be{Y\in\check{V}}{$K_{\lambda_{\eta}}$-thin}(X\subseteq Y)$''}
 \]
-さらに，$\forall \zeta\in[\eta,\alpha)(\mathbb{P}_{\lambda_\zeta}\forces\text{``$\be{\dot{\mathbb{Q}}_{\lambda_\zeta}}{$<\lambda_{\eta+1}$-closed}$''})$．したがって，\cite[Theorem 5.4.]{Bau83}によって，$\mathbb{P}_{\lambda_\alpha}=\mathbb{P}_{\lambda_\eta}*\dot{\mathbb{P}}_{\lambda_\eta,\lambda_\alpha}$について$\mathbb{P}_{\lambda_\eta}\forces\text{``$\be{\dot{\mathbb{P}}_{\lambda_\eta,\lambda_\alpha}}{$<\lambda_{\eta+1}$-closed}$''}$となる．故に，$
+さらに，$\forall \zeta\in[\eta,\alpha)(\mathbb{P}_{\lambda_\zeta}\forces\text{``$\be{\dot{\mathbb{Q}}_{\lambda_\zeta}}{$<\lambda_{\eta+1}$-closed}$''})$．したがって，\cite[Theorem 5.4.]{MR823775}によって，$\mathbb{P}_{\lambda_\alpha}=\mathbb{P}_{\lambda_\eta}*\dot{\mathbb{P}}_{\lambda_\eta,\lambda_\alpha}$について$\mathbb{P}_{\lambda_\eta}\forces\text{``$\be{\dot{\mathbb{P}}_{\lambda_\eta,\lambda_\alpha}}{$<\lambda_{\eta+1}$-closed}$''}$となる．故に，$
 \mathbb{P}_{\lambda_\alpha}\forces\text{``$\check{V}[\dot{G}_{\lambda_\eta}]^{<\lambda_{\eta+1}}\subseteq \check{V}[\dot{G}_{\lambda_\eta}]$''}$であるから，帰納法の仮定より$
 \forall\xi<\eta(\mathbb{P}_{\lambda_\alpha}\forces\text{``$2^{\lambda_\xi}=\lambda_\xi^+=\lambda_{\xi+1}$''})$．
 
@@ -180,12 +180,4 @@ class forcing poset $\mathbb{P}=\bigcup_{\alpha\in \mathrm{Ord}}\mathbb{P}_\alph
 \begin{proof}
 クラス強制法であることに由来する幾つかの確認を除いて，本質的に補題\ref{th:set}と同様の証明で示せる．クラス強制法の取り扱いについては，資料を別途作成予定．
 \end{proof}
-\begin{thebibliography}{GCH13}
-
-\bibitem{Bau83}J.~E. Baumgartner, Iterated forcing, in \textit{Surveys in set theory}, 1–59, London Math. Soc. Lecture Note Ser., 87, Cambridge Univ. Press, Cambridge, ; MR0823775
-\bibitem{GCH13}
-The canonical forcing of the GCH and direct limits,
-\textit{MathOverflow} (2013),
-\url{https://mathoverflow.net/questions/118913/the-canonical-forcing-of-the-gch-and-direct-limits}.
-\bibitem{Kun11} K. Kunen, \textit{Set theory}, Studies in Logic (London), 34, Coll. Publ., London, 2011; MR2905394
-\end{thebibliography}
+\bibliography{references}

@@ -1605,7 +1605,10 @@
           <h3>参考文献</h3>
           <p>
             <code>\cite{key}</code>、<code>\cite[p. 10]{key}</code><br>
-            <code>\begin{thebibliography}{Kun80}</code>内で
+            キーが共通の文献ファイル <code>materials/references.bib</code>（資料の管理の「参考文献」で追加）にあれば、
+            引用した文献だけを末尾の「参考文献」に自動で並べます（書式とラベルは AMSalpha 風）。
+            位置を決めるときは <code>\bibliography{references}</code>、引用せずに載せるときは <code>\nocite{key}</code>。<br>
+            手で書くときは、<code>\begin{thebibliography}{Kun80}</code>内で
             <code>\bibitem[Kun80]{key}</code>とすると
             <code>[Kun80]</code>の形で表示します。
             ラベルを省略するとキーを表示します。
@@ -1885,6 +1888,57 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
       // 「図を読み込む」で選んだ画像ファイル（ファイル名 → File）。
       // 「GitHubへ保存」のとき、ソースから参照されているものを一緒に保存する。
       const localImageFiles = new Map();
+
+      // 資料で共通の参考文献（materials/references.bib）。本文の \cite{キー} から引く。
+      // 資料の管理ページ（tools/materials.html）で公開側のリポジトリを設定していれば
+      // GitHub の最新を、なければ公開中のサイトのものを読む。
+      let referencesText = null;
+
+      async function loadReferences() {
+        let text = null;
+
+        try {
+          const repo = localStorage.getItem("hp.site.repo") || "";
+          const token = localStorage.getItem("hp.site.token") || "";
+
+          if (repo && token) {
+            const response = await fetch(
+              "https://api.github.com/repos/" + repo +
+              "/contents/materials/references.bib",
+              {
+                cache: "no-store",
+                headers: {
+                  Authorization: "Bearer " + token,
+                  Accept: "application/vnd.github.raw",
+                  "X-GitHub-Api-Version": "2022-11-28"
+                }
+              }
+            );
+
+            if (response.ok) text = await response.text();
+          }
+        } catch {
+          text = null;
+        }
+
+        if (text === null) {
+          try {
+            const response = await fetch("/materials/references.bib", {
+              cache: "no-store"
+            });
+
+            if (response.ok) text = await response.text();
+          } catch {
+            text = null;
+          }
+        }
+
+        if (text !== null && text !== referencesText) {
+          referencesText = text;
+          previewState.lastRendered = null;
+          requestPreview({ initial: true });
+        }
+      }
 
       function resolvePreviewImage(path) {
         if (/^https?:\/\//i.test(path) || path.startsWith("/")) {
@@ -3097,7 +3151,8 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
             previousToggles,
             {
               sourceMap: true,
-              resolveImage: resolvePreviewImage
+              resolveImage: resolvePreviewImage,
+              bibliography: referencesText
             }
           );
 
@@ -3700,7 +3755,9 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
               ui.filename.value
             ).replace(/\.(?:tex|txt)$/i, ".html");
 
-            const page = buildPage(sourceElement.value);
+            const page = buildPage(sourceElement.value, {
+              bibliography: referencesText
+            });
 
             downloadText(
               filename,
@@ -5572,11 +5629,18 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
         ) {
           void refreshGithubList();
         }
+
+        // 資料の管理ページで文献を足したあと、タブに戻れば引けるようにする。
+        if (document.visibilityState === "visible") {
+          void loadReferences();
+        }
       });
 
       void refreshGithubList();
 
       initializeWorkspace();
+
+      void loadReferences();
     })();
   </script>
 <script>
