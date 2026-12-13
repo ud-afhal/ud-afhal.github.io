@@ -914,6 +914,7 @@ const SETTING_FIELDS = [
   ["longCommandStrokeCells", "長すぎる宣言の線（セル）", "これより長い線を含む宣言は警告"],
   ["digitMaxDistance", "数字認識: 一致とみなす距離の上限", ""],
   ["digitMinConfidence", "数字認識: 要確認にする確信度", "これ未満なら要確認"],
+  ["digitContextMargin", "数字認識: 前後の番号を手がかりにする幅", "形の距離の差がこれ以内なら、直前 +1 などの番号の読みを採る。0 で使わない"],
 ];
 function viewSettings() {
   const s = E.loadSettings(effectiveSettings());
@@ -923,7 +924,49 @@ function viewSettings() {
   h += `<tr><td>送る形式</td><td><select data-setting="sendFormat">${[["pdf", "PDF（線を焼き込む）"], ["goodnotes", "GoodNotes（線を消せる）"]].map(([v, t]) => `<option value="${v}" ${s.sendFormat === v ? "selected" : ""}>${t}</option>`).join("")}</select></td><td></td></tr>`;
   h += `<tr><td>紙</td><td>${esc(s.paperFormatId)}</td><td></td></tr></table>`;
   h += `<p class="mute">変えると、保存のときに全体を整理し直します（送付・書き出し済みのページは変わりません）。編成 ${L.orgMs ?? "—"} ms。</p>`;
-  return h + viewVault();
+  return h + viewRecognitionEval() + viewVault();
+}
+// 認識の評価: 読みを直した宣言（と「このままでよい」にした数字の要確認）を正解として、形だけの読みと、前後の番号を使った読みを比べる。
+// 計算はこのブラウザの中だけ（編成の結果の readLog を使う）
+function recognitionEval() {
+  const log = L.res?.readLog || [];
+  const truth = new Map();
+  const items = effectiveItems();
+  for (const c of items) if (c.command != null && c.read != null) truth.set(c.command, c.read);
+  for (const c of items) if (typeof c.ok === "string" && c.ok.startsWith("cmd:")) { const k = c.ok.slice(4); if (!truth.has(k)) { const e = eventOf(k); if (e?.read) truth.set(k, e.read); } }
+  const val = (x, cancelled) => (cancelled ? "（すべて消した）" : x ?? "check");
+  const rows = log.filter(r => truth.has(r.key)).map(r => ({ ...r, truth: truth.get(r.key), s: val(r.shape, r.cancelled), a: val(r.auto, r.cancelled) }));
+  const pairs = new Map(), chars = new Map();
+  const bump = (m, k) => m.set(k, (m.get(k) || 0) + 1);
+  for (const r of rows) {
+    if (r.s === r.truth) continue;
+    bump(pairs, `${r.truth} → ${r.s}`);
+    if ([...r.s].length === [...r.truth].length) [...r.truth].forEach((ch, i) => { const g = [...r.s][i]; if (g !== ch) bump(chars, `${ch} → ${g}`); });
+  }
+  const top = m => [...m].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  return {
+    total: log.length, reviewed: rows.length,
+    shapeOK: rows.filter(r => r.s === r.truth).length, autoOK: rows.filter(r => r.a === r.truth).length,
+    fixed: rows.filter(r => r.s !== r.truth && r.a === r.truth).length, broken: rows.filter(r => r.s === r.truth && r.a !== r.truth).length,
+    contextChanged: log.filter(r => !r.cancelled && r.shape !== r.auto).length,
+    rewrite: log.filter(r => r.struck > 0 || r.superseded > 0 || r.cancelled).length,
+    rewriteWrong: rows.filter(r => (r.struck > 0 || r.superseded > 0 || r.cancelled) && r.s !== r.truth).length,
+    pairs: top(pairs), chars: top(chars),
+  };
+}
+function viewRecognitionEval() {
+  const v = recognitionEval();
+  const pct = (a, b) => (b ? `${Math.round(a / b * 1000) / 10}%` : "—");
+  let h = `<h2>認識の評価 <span class="mute" style="font-size:13px;font-weight:400">このブラウザの中だけで計算</span></h2>`;
+  h += `<p class="mute">読みを直した宣言（と「このままでよい」にした数字の要確認）を正解とみなします。直していない宣言は数えません。正解の多くは読み違えて直したものなので、正解率は実際より低く出ます。比べるときの目安にしてください。</p>`;
+  h += `<table><tr><td>紙に書いた宣言</td><td>${v.total} 件（うち正解のわかるもの ${v.reviewed} 件）</td></tr>`;
+  h += `<tr><td>形だけで読んだときの正解</td><td>${v.shapeOK} / ${v.reviewed}（${pct(v.shapeOK, v.reviewed)}）</td></tr>`;
+  h += `<tr><td>前後の番号も使ったときの正解</td><td>${v.autoOK} / ${v.reviewed}（${pct(v.autoOK, v.reviewed)}）。直ったもの ${v.fixed} 件、悪くなったもの ${v.broken} 件</td></tr>`;
+  h += `<tr><td>前後の番号で読みを変えた宣言</td><td>${v.contextChanged} 件</td></tr>`;
+  h += `<tr><td>書き直しと判定した宣言</td><td>${v.rewrite} 件（うち読みを直したもの ${v.rewriteWrong} 件）</td></tr></table>`;
+  if (v.pairs.length) h += `<h3 style="font-size:15px">多い読み違い（正解 → 形だけの読み）</h3><table>${v.pairs.map(([k, n]) => `<tr><td><code>${esc(k)}</code></td><td>${n} 件</td></tr>`).join("")}</table>`;
+  if (v.chars.length) h += `<h3 style="font-size:15px">字ごとの読み違い</h3><table>${v.chars.map(([k, n]) => `<tr><td><code>${esc(k)}</code></td><td>${n} 件</td></tr>`).join("")}</table>`;
+  return h;
 }
 // 暗号化（試験的）。localStorage の pa.vaultExperimental が "1" のときか、ライブラリに vault.json があるときだけ出す
 let vaultShown = null;   // 作ったばかりの回復コード（この画面に一度だけ出す。保存しない）

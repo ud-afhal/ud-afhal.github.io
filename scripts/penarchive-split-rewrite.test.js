@@ -51,3 +51,19 @@ test("取り消し線で書き直したと判定した宣言は要確認に出�
   assert.ok(r2.notes.some(n => n.manifest.symbol === "Δ"));
   assert.ok(!r2.notes.flatMap(n => n.manifest.pending).some(x => x.kind === "rewrite"));
 });
+
+test("前後の番号を手がかりにする: 形が近ければ直前 +1 の番号と読み、確信度が低くてもチェックにしない", () => {
+  const { S, mk, body, pause } = strokes();
+  const arc = (cx, cy, rx, ry, a0, a1, n = 16) => Array.from({ length: n + 1 }, (_, k) => { const a = (a0 + (a1 - a0) * k / n) * Math.PI / 180; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)]; });
+  body(30, 4); pause(60000);
+  mk(arc(0.5, 0.3, 0.4, 0.3, 200, 360).concat([[0.2, 1], [0.9, 1]]).map(([x, y]) => [109 + x * 3, 3 + y * 5]));   // 崩れた「2」（形だけでは 1 に近い）
+  pause(5000); body(50, 4);
+  const run = margin => E.organize({ raws: [{ strokes: S }], corrections: { items: [{ before: S[0].id, write: "01" }] }, pins: { frozen: [], sent: [] }, settings: { digitContextMargin: margin }, templates: { templates: [] }, timeZone: "Asia/Tokyo" });
+  const on = run(0.6), off = run(0);
+  assert.deepEqual(on.readLog.map(r => [r.shape, r.auto]), [["1", "2"]]);
+  assert.deepEqual(on.notes.find(n => n.manifest.kind === "plain").manifest.pages.map(p => p.number), ["1", "2"]);
+  const e = on.notes.flatMap(n => n.manifest.events).find(x => x.source === "paper");
+  assert.ok(e.alternatives.includes("1"));
+  assert.equal(off.readLog[0].auto, "1");
+  assert.equal(off.notes.find(n => n.manifest.kind === "plain").manifest.pages.length, 1);   // 使わなければ今までどおり（チェック扱い）
+});

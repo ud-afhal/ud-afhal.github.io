@@ -16,6 +16,7 @@
 
 /** Swift の Double.rounded()（0.5 は 0 から遠いほうへ） */
 const rnd = v => (v < 0 ? -Math.round(-v) : Math.round(v));
+const rnd3 = v => Math.round(v * 1000) / 1000;
 const hypot = (a, b) => Math.hypot(a, b);
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const minStr = arr => arr.reduce((m, x) => (m === undefined || x < m ? x : m), undefined);
@@ -84,6 +85,8 @@ const DEFAULT_SETTINGS = {
   version: 3, noteGapHours: 2, epochGapMinutes: 30, paperFormatId: "a4-landscape", layoutMinGapSeconds: 2,
   layoutNewPageScore: 2, layoutContinueScore: 0.8, longCommandStrokeCells: 30, digitMaxDistance: 2.2,
   digitMinConfidence: 0.3, sendFormat: "pdf",
+  // 前後の番号を手がかりにする幅。字ごとの距離が 1 位よりこれだけ大きくても、期待する番号（直前 +1 など）の読みを採る。0 で使わない
+  digitContextMargin: 0.6,
 };
 function loadSettings(o) {
   const s = { ...DEFAULT_SETTINGS };
@@ -558,14 +561,16 @@ class DigitRecognizer {
     const groups = indexGroups.map(g => g.map(i => strokes[i]));
     if (!groups.length || groups.length > (this.hasSymbolTemplates ? 4 : 3)) return R(null, 0.5, false, []);
     let text = "", minConf = 1;
-    const dists = [];
+    const dists = [], ranks = [];
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi];
       const allowSymbol = gi === 0 && groups.length >= 2 && this.hasSymbolTemplates;
       const c = this.classify(g, allowSymbol, groups.length === 1);
       if (!c) return R(null, 0.5, false, dists);
-      const [label, d1, d2] = c;
+      const [label, d1, d2, top] = c;
       dists.push(d1);
+      // 字ごとの上位の読み（チェックは除く。距離の上限を超えるものも除く）。前後の番号の手がかり・直す候補に使う
+      ranks.push(top.filter(([l, d]) => l !== CHECK_LABEL && d <= maxDistance).slice(0, 3).map(([l, d]) => [l, rnd3(d)]));
       if (label === CHECK_LABEL && d1 <= maxDistance) return R(null, 0.5, false, dists, { isCheckMark: true });
       if (label === "0" && g.length === 1 && openLoopRatio(g[0]) > 0.6) return R(null, 0.5, false, dists);
       const margin = Number.isFinite(d2) && d2 > 0 ? Math.max(0, 1 - d1 / d2) : 1;
@@ -574,7 +579,7 @@ class DigitRecognizer {
       text += label;
       minConf = Math.min(minConf, Math.min(1, margin * 2) * 0.6 + closeness * 0.4);
     }
-    return R(text, minConf, false, dists);
+    return R(text, minConf, false, dists, { ranks });
   }
   classify(strokes, symbols, checks) {
     const c = normalize(strokes);
@@ -588,7 +593,7 @@ class DigitRecognizer {
     }
     const sorted = [...best.entries()].sort((a, b) => a[1] - b[1]);
     if (!sorted.length) return null;
-    return [sorted[0][0], sorted[0][1], sorted.length > 1 ? sorted[1][1] : Infinity];
+    return [sorted[0][0], sorted[0][1], sorted.length > 1 ? sorted[1][1] : Infinity, sorted];
   }
 }
 
@@ -619,7 +624,7 @@ class DigitBank {
   }
 }
 /** 認識の手順を変えたら上げる（ブラウザに残した認識結果の覚え書きを使わなくなる） */
-const RECOGNIZER_VERSION = "js-1";
+const RECOGNIZER_VERSION = "js-2";
 
 // ---------- 訂正と固定（Corrections.swift） ----------
 
@@ -752,6 +757,7 @@ class Engine {
     this.epochGapMs = Math.trunc(ctx.settings.epochGapMinutes * 60000);
     this.minGapMs = Math.trunc(ctx.settings.layoutMinGapSeconds * 1000);
     this.stats = { events: 0, outOfRange: 0, recognized: 0 };
+    this.readLog = [];                // 宣言ごとの読み（形だけ・前後の番号を使ったもの）。認識の評価に使う
     this.reindex();
   }
 
@@ -877,6 +883,12 @@ class Engine {
       const alt = this.recognize(Engine.lastDeclaration(items, st.lastOrientation, ctx.format), st.lastOrientation);
       if (alt.text != null) { fallbackFrom = rotation; rotation = st.lastOrientation; reading = alt; }
     }
+    // 前後の番号を手がかりにする: 形の差が小さいときだけ、期待する番号の読みを採る
+    const shapeText = reading.text;
+    const contextText = this.contextChoice(reading);
+    if (contextText != null) reading = { ...reading, text: contextText };
+    this.readLog.push({ key, shape: shapeText, auto: reading.cancelled ? null : reading.text, cancelled: !!reading.cancelled, struck: reading.struck || 0,
+      superseded: items.length - readItems.length });
     let value = reading.text ?? "check";
     let source = "paper";
     const r = ctx.corrections.reads.get(key);
@@ -895,8 +907,55 @@ class Engine {
         return;
       }
     }
+    const rankAlts = Engine.rankAlternatives(reading);
     this.interpret({ value, key, source, items, reading, rotation, time, month, fallbackFrom,
-      superseded: items.length - readItems.length, alternatives });
+      superseded: items.length - readItems.length,
+      alternatives: contextText != null ? [...new Set([shapeText, ...alternatives])] : alternatives,
+      contextFrom: contextText != null ? shapeText : null, rankAlternatives: rankAlts });
+  }
+
+  /** 今の位置で期待する宣言（直前のページの番号 +1・ノートの最大の番号 +1。記号つきのノートでは記号つきと数字だけの両方） */
+  expectedDeclarations() {
+    const st = this.state;
+    if (st.openNote == null || !this.noteIndex.has(st.openNote) || this.isFrozen(st.openNote)) return [];
+    const nb = this.notes[this.noteIndex.get(st.openNote)];
+    const nums = nb.pages.map(p => (p.number != null ? parseInt(p.number, 10) : NaN)).filter(Number.isFinite);
+    const loc = this.locate(st.current);
+    const cur = loc && loc[0] === this.noteIndex.get(st.openNote) ? parseInt(nb.pages[loc[1]].number, 10) : NaN;
+    const next = [...new Set([Number.isFinite(cur) ? cur + 1 : null, nums.length ? Math.max(...nums) + 1 : null].filter(x => x != null && x <= 9999))];
+    const sym = nb.kind === "lettered" && nb.symbol ? nb.symbol : "";
+    return next.flatMap(n => (sym ? [sym + n, String(n)] : [String(n)]));
+  }
+
+  /** 字ごとの上位の読みの中に期待する宣言があり、どの字も 1 位との距離の差が digitContextMargin 以内なら、その読み */
+  contextChoice(reading) {
+    const margin = this.ctx.settings.digitContextMargin;
+    if (!(margin > 0) || reading.text == null || reading.cancelled || !reading.ranks?.length) return null;
+    const ranks = reading.ranks;
+    let best = null;
+    for (const e of this.expectedDeclarations()) {
+      if (e === reading.text) return null;
+      const labels = [...e];
+      if (labels.length !== ranks.length) continue;
+      let cost = 0, ok = true;
+      for (let g = 0; g < ranks.length && ok; g++) {
+        const hit = ranks[g].find(([l]) => l === labels[g]);
+        if (!hit || !(hit[1] <= ranks[g][0][1] + margin + 1e-9)) ok = false; else cost += hit[1];
+      }
+      if (ok && (!best || cost < best[1])) best = [e, cost];
+    }
+    return best ? best[0] : null;
+  }
+
+  /** 字ごとの 2 位の読みに替えた読み（直す候補。多くて 3 つ） */
+  static rankAlternatives(reading) {
+    const ranks = reading.ranks, text = reading.text;
+    if (!ranks?.length || text == null) return [];
+    const labels = [...text];
+    if (labels.length !== ranks.length) return [];
+    const out = [];
+    ranks.forEach((r, g) => { for (const [l] of r.slice(0, 3)) if (l !== labels[g]) out.push([...labels.slice(0, g), l, ...labels.slice(g + 1)].join("")); });
+    return [...new Set(out)].filter(isDeclaration).slice(0, 3);
   }
 
   /** 取り消し線を除かずに読んだもの（取り消し線と判定した画も字の一部として読む） */
@@ -991,7 +1050,7 @@ class Engine {
     const pts = items.map(x => x.writerPoints(rotation, this.ctx.format));
     this.stats.recognized += 1;
     const r = recognizer.read(pts, items.map(x => x.crossing), this.ctx.settings.digitMaxDistance);
-    if (cache) { cache.map.set(k, { text: r.text, confidence: r.confidence, isBar: r.isBar, struck: r.struck, cancelled: r.cancelled, isCheckMark: r.isCheckMark }); cache.dirty = true; }
+    if (cache) { cache.map.set(k, { text: r.text, confidence: r.confidence, isBar: r.isBar, struck: r.struck, cancelled: r.cancelled, isCheckMark: r.isCheckMark, ranks: r.ranks }); cache.dirty = true; }
     return r;
   }
 
@@ -1012,7 +1071,7 @@ class Engine {
   }
 
   /** 宣言を解釈して編成を変える（§4.4.7・§4.5・§4.12.1） */
-  interpret({ value, key, source, items, reading, rotation, time, month, fallbackFrom = null, superseded = 0, alternatives = [] }) {
+  interpret({ value, key, source, items, reading, rotation, time, month, fallbackFrom = null, superseded = 0, alternatives = [], contextFrom = null, rankAlternatives = [] }) {
     const st = this.state, ctx = this.ctx;
     const event = { key, kind: "check", source, strokes: items.map(x => x.id), read: value };
     if (reading) { if (reading.text != null) event.recognized = reading.text; event.confidence = reading.confidence; }
@@ -1038,6 +1097,10 @@ class Engine {
       flags.push("rotationFallback");
       event.remark = `推定した向き（${fallbackFrom}°）では読めず、前のページの向き（${rotation ?? 0}°）で読んだ`;
     }
+    if (contextFrom !== undefined && contextFrom !== null && source === "paper" && event.remark == null) {
+      event.remark = `前後の番号から ${value} と読んだ（形だけでは ${contextFrom}）`;
+    }
+    if (source === "paper" && rankAlternatives.length) event.rankAlternatives = rankAlternatives;
     if (superseded > 0 && source === "paper" && event.remark == null) {
       event.remark = `本文を書かずに続けて書いた宣言なので、前の ${superseded} 画を除き、後の宣言だけを読んだ`;
     }
@@ -1054,7 +1117,9 @@ class Engine {
       else if (symbol != null) event.remark = "記号だけの宣言はない（チェックとして扱った）";
     }
     if (source === "paper" && symbol == null && effective !== "check" && !closeOnly && !isStart && digits.length === 1
-      && reading && reading.confidence < ctx.settings.digitMinConfidence && st.openNote != null) {
+      && reading && reading.confidence < ctx.settings.digitMinConfidence && st.openNote != null
+      // 期待する番号（直前 +1 など）と同じなら、確信度が低くてもチェックにしない（番号として扱い、要確認には出す）
+      && !(ctx.settings.digitContextMargin > 0 && this.expectedDeclarations().includes(value))) {
       const f = this.noteIndex.get(st.openNote);
       if (f !== undefined && this.notes[f].kind === "plain" && !this.isFrozen(st.openNote)) {
         effective = "check";
@@ -1191,6 +1256,11 @@ class Engine {
 
   record(event, flags, n) {
     if (flags.length) event.flags = flags;
+    // 字ごとの 2 位の読みは、要確認に出る宣言にだけ残す（manifest を太らせない）
+    if (event.rankAlternatives) {
+      if (flags.length) { const a = [...new Set([...(event.alternatives || []), ...event.rankAlternatives])].filter(x => x !== event.read); if (a.length) event.alternatives = a; }
+      delete event.rankAlternatives;
+    }
     if (event.page == null) delete event.page;
     this.notes[n].events.push(event);
     this.stats.events += 1;
@@ -1688,6 +1758,7 @@ function organize(input) {
     pendingCommand: engine.state.pendingCommand.length > 0,
     openNote: engine.state.openNote,
     stats: { ...engine.stats, strokes: stream.length, ms: Date.now() - t0 },
+    readLog: engine.readLog,
   };
 }
 
