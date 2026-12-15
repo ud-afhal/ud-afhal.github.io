@@ -1,0 +1,104 @@
+// 宣言を表にまとめて Gemini に読ませる（penarchive-llm.js）の試験。API は呼ばない（fetch を差し替える）。
+// 実行: node --test scripts/penarchive-llm.test.js
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const LLM = require("../tools/penarchive-llm.js");
+
+const answer = o => ({ candidates: [{ content: { parts: [{ text: typeof o === "string" ? o : JSON.stringify(o) }] } }] });
+
+test("番号をキーにした答えを、番号の順の配列にする（抜け・形の違う答え・自信なしの印）", () => {
+  const r = LLM.parseResponse(answer({ "3": "Δ6", "1": "Σ 01", "4": "A6", "5": "Π02?", "9": "1" }), 5);
+  assert.deepEqual(r[0], { read: "Σ01", sure: true });
+  assert.match(r[1].error, /番号がありません/);
+  assert.deepEqual(r[2], { read: "Δ6", sure: true });
+  assert.match(r[3].error, /宣言の形ではない/);
+  assert.deepEqual(r[4], { read: "Π02", sure: false });
+  assert.deepEqual(LLM.parseResponse(answer('```json\n{"1":"check？"}\n```'), 1)[0], { read: "check", sure: false });
+});
+
+test("答え全体が読めないときは例外にする", () => {
+  assert.throws(() => LLM.parseResponse(answer("Δ6"), 1), /JSON/);
+  assert.throws(() => LLM.parseResponse(answer(["Δ6"]), 1), /形/);
+  assert.throws(() => LLM.parseResponse({ promptFeedback: { blockReason: "SAFETY" } }, 1), /SAFETY/);
+});
+
+test("答えの形は 1〜count をすべて必須のキーにする", () => {
+  const sc = LLM.schema(3);
+  assert.deepEqual(sc.required, ["1", "2", "3"]);
+  assert.equal(sc.properties["2"].type, "STRING");
+});
+
+test("説明にはマスの数と、渡したときだけ直前の宣言が入る", () => {
+  const p = LLM.buildPrompt({ count: 7 });
+  assert.ok(p.includes("table of 7") && p.includes("No.7") && p.includes('"1" to "7"'));
+  assert.ok(!p.includes("just before"));
+  assert.ok(LLM.buildPrompt({ count: 2, previous: "Δ5" }).includes('"Δ5"'));
+});
+
+test("ask はキーをヘッダーで送り、画像を inline_data に入れる。429 は status つきの例外", async () => {
+  let seen;
+  const ok = async (url, opts) => { seen = { url, opts }; return { ok: true, status: 200, json: async () => answer({ "1": "Π02", "2": "check?" }) }; };
+  const r = await LLM.ask({ key: "K", model: "m-1", png: "AAAA", count: 2, fetchImpl: ok });
+  assert.deepEqual(r.map(x => x.read), ["Π02", "check"]);
+  assert.equal(seen.url, LLM.ENDPOINT + "m-1:generateContent");
+  assert.equal(seen.opts.headers["x-goog-api-key"], "K");
+  const body = JSON.parse(seen.opts.body);
+  assert.equal(body.contents[0].parts[1].inline_data.data, "AAAA");
+  assert.ok(body.contents[0].parts[0].text.includes("table of 2"));
+  assert.deepEqual(body.generationConfig.responseSchema.required, ["1", "2"]);
+  assert.deepEqual(body.contents[0].parts[1].mediaResolution, { level: "media_resolution_high" });
+  assert.equal(r.resolution, "high");
+  const limited = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: "quota" } }) });
+  await assert.rejects(LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: limited }), e => e.status === 429);
+  await assert.rejects(LLM.ask({ key: "", png: "A", count: 1, fetchImpl: ok }), /キー/);
+});
+
+test("表への分け方: 上限まで 1 枚、超えたらなるべく同じ件数。前後の窓は前を多めに", () => {
+  assert.deepEqual(LLM.chunks(42), [[0, 42]]);
+  assert.deepEqual(LLM.chunks(42, 16), [[0, 14], [14, 28], [28, 42]]);
+  assert.deepEqual(LLM.chunks(100), [[0, 50], [50, 100]]);
+  assert.deepEqual(LLM.windowAround(20, 42, 16), [8, 24]);
+  assert.deepEqual(LLM.windowAround(2, 42, 16), [0, 16]);
+  assert.deepEqual(LLM.windowAround(41, 42, 16), [26, 42]);
+  assert.deepEqual(LLM.windowAround(20, 42), [0, 42]);
+});
+
+test("件数が少ないほどマスを大きく描く", () => {
+  assert.equal(LLM.layoutFor(3).cellW, 256);
+  assert.equal(LLM.layoutFor(16).cellW, 256);
+  assert.equal(LLM.layoutFor(17).cellW, 192);
+  assert.equal(LLM.layoutFor(42).cols, 6);
+  assert.deepEqual(LLM.sheetSize(64), { cols: 8, rows: 8, width: 1024, height: 640 });
+  assert.deepEqual(LLM.sheetSize(3), { cols: 3, rows: 1, width: 768, height: 152 });
+});
+
+test("表の中では全マス同じ縮尺。はみ出すときだけ縮め、小さな点は小さいまま", () => {
+  const dot = [[{ x: 0, y: 0 }, { x: 0.2, y: 0.1 }]], digit = [[{ x: 0, y: 0 }, { x: 3, y: 6 }]], wide = [[{ x: 0, y: 0 }, { x: 40, y: 2 }]];
+  assert.equal(LLM.sheetScale([dot, digit], LLM.SHEET), LLM.SHEET.unit);
+  assert.ok(LLM.sheetScale([dot, wide], LLM.SHEET) < LLM.SHEET.unit);
+  const k = LLM.sheetScale([dot, digit], LLM.SHEET);
+  const d = LLM.placeCell(dot, k, LLM.SHEET)[0];
+  assert.ok(Math.abs(d[1][0] - d[0][0] - 0.2 * k) < 1e-9);
+  for (const [x, y] of LLM.placeCell(wide, LLM.sheetScale([wide], LLM.SHEET), LLM.SHEET)[0]) { assert.ok(x >= LLM.SHEET.pad - 1e-9 && x <= LLM.SHEET.cellW - LLM.SHEET.pad + 1e-9); assert.ok(y >= 0 && y <= LLM.SHEET.cellH); }
+});
+
+test("解像度の指定を受け付けないモデルでは、指定を外して 1 回だけ聞き直す", async () => {
+  const bodies = [];
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body); bodies.push(b);
+    if (b.contents[0].parts[1].mediaResolution) return { ok: false, status: 400, json: async () => ({ error: { message: "Invalid JSON payload: Unknown name \"mediaResolution\"" } }) };
+    return { ok: true, status: 200, json: async () => answer({ "1": "Γ2" }) };
+  };
+  const r = await LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: f });
+  assert.equal(bodies.length, 2);
+  assert.equal(r[0].read, "Γ2");
+  assert.equal(r.resolution, "");
+});
+
+test("読む宣言を、前後の宣言を含む表の範囲にまとめる（1 枚に入るものは 1 回）", () => {
+  assert.deepEqual(LLM.windowsFor([3, 5, 20, 40], 42, 16), [[0, 16], [8, 24], [26, 42]]);
+  assert.deepEqual(LLM.windowsFor([41, 40], 42, 16), [[26, 42]]);
+  assert.deepEqual(LLM.windowsFor([3, 40], 42), [[0, 42]]);
+  assert.deepEqual(LLM.windowsFor([], 42), []);
+});
