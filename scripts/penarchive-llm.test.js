@@ -50,7 +50,7 @@ test("ask はキーをヘッダーで送り、画像を inline_data に入れる
   assert.deepEqual(body.contents[0].parts[1].mediaResolution, { level: "media_resolution_high" });
   assert.equal(r.resolution, "high");
   const limited = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: "quota" } }) });
-  await assert.rejects(LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: limited }), e => e.status === 429);
+  await assert.rejects(LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: limited, sleep: async () => {} }), e => e.status === 429 && /上限/.test(e.message));
   await assert.rejects(LLM.ask({ key: "", png: "A", count: 1, fetchImpl: ok }), /キー/);
 });
 
@@ -101,4 +101,112 @@ test("読む宣言を、前後の宣言を含む表の範囲にまとめる（1 
   assert.deepEqual(LLM.windowsFor([41, 40], 42, 16), [[26, 42]]);
   assert.deepEqual(LLM.windowsFor([3, 40], 42), [[0, 42]]);
   assert.deepEqual(LLM.windowsFor([], 42), []);
+});
+
+const res = (status, body) => ({ ok: status === 200, status, headers: { get: () => null }, json: async () => body });
+
+test("503 は間隔を広げて聞き直し、通ればそのモデルの答えを返す", async () => {
+  const waits = [], calls = [];
+  let n = 0;
+  const f = async url => { calls.push(url); return ++n < 3 ? res(503, { error: { message: "high demand" } }) : res(200, answer({ "1": "Δ7" })); };
+  const r = await LLM.ask({ key: "K", model: "main", png: "A", count: 1, fetchImpl: f, sleep: async ms => waits.push(ms) });
+  assert.equal(r[0].read, "Δ7");
+  assert.equal(r.model, "main");
+  assert.deepEqual(waits, LLM.RETRY_DELAYS_MS.slice(0, 2));
+  assert.ok(calls.every(u => u.includes("/main:")));
+});
+
+test("聞き直しても駄目なら予備のモデルに切り替える。サーバーが示した待ち時間は守る", async () => {
+  const waits = [], used = [];
+  const f = async url => {
+    const m = url.match(/models\/([^:]+):/)[1]; used.push(m);
+    if (m === "main") return res(429, { error: { message: "quota", details: [{ retryDelay: "20s" }] } });
+    return res(200, answer({ "1": "Π02" }));
+  };
+  const r = await LLM.ask({ key: "K", model: "main", fallbacks: ["spare"], png: "A", count: 1, fetchImpl: f, sleep: async ms => waits.push(ms) });
+  assert.equal(r.model, "spare");
+  assert.equal(r[0].read, "Π02");
+  assert.equal(used.filter(m => m === "main").length, LLM.RETRY_DELAYS_MS.length + 1);
+  assert.ok(waits.every(w => w >= 20000));
+});
+
+test("キーの誤り（400・403）は聞き直さず、予備のモデルにも切り替えない。404 のモデルは飛ばす。通信の失敗は聞き直す", async () => {
+  let calls = 0;
+  const bad = async () => { calls++; return res(403, { error: { message: "API key not valid" } }); };
+  await assert.rejects(LLM.ask({ key: "K", fallbacks: ["spare"], png: "A", count: 1, fetchImpl: bad, sleep: async () => {} }), e => e.status === 403);
+  assert.equal(calls, 1);
+  const missing = async url => url.includes("/gone:") ? res(404, { error: { message: "not found" } }) : res(200, answer({ "1": "3" }));
+  assert.equal((await LLM.ask({ key: "K", model: "gone", fallbacks: ["ok"], png: "A", count: 1, fetchImpl: missing, sleep: async () => {} })).model, "ok");
+  let k = 0;
+  const flaky = async () => { if (k++ === 0) throw new TypeError("Failed to fetch"); return res(200, answer({ "1": "check" })); };
+  assert.equal((await LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: flaky, sleep: async () => {} }))[0].read, "check");
+});
+
+test("答えが返ってこないときは打ち切り、通信の失敗として聞き直す", async () => {
+  let k = 0;
+  const hang = async (url, opts) => {
+    if (k++ === 0) return new Promise((_, rej) => opts.signal.addEventListener("abort", () => rej(new TypeError("Load failed"))));
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => answer({ "1": "Γ3" }) };
+  };
+  const r = await LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: hang, sleep: async () => {}, timeoutMs: 20 });
+  assert.equal(r[0].read, "Γ3");
+  assert.equal(k, 2);
+  const dead = async () => { throw new TypeError("Load failed"); };
+  await assert.rejects(LLM.ask({ key: "K", fallbacks: [], png: "A", count: 1, fetchImpl: dead, sleep: async () => {} }), e => e.status === 0 && /Load failed/.test(e.message) && /不安定/.test(e.message));
+});
+
+test("向きが違うマス（!）は turned にし、回した表の答えから読みを選ぶ", () => {
+  const r = LLM.parseResponse(answer({ "1": "!", "2": "Δ7" }), 2);
+  assert.deepEqual(r[0], { turned: true });
+  assert.equal(r[1].read, "Δ7");
+  // 2 件 × 3 通り（180・90・270）
+  const t = LLM.parseResponse(answer({ "1": "Σ3", "2": "!", "3": "!", "4": "!", "5": "4?", "6": "!" }), 6);
+  assert.deepEqual(LLM.pickTurns(t, 2), [{ read: "Σ3", sure: true, turn: 180 }, { read: "4", sure: false, turn: 90 }]);
+  const none = LLM.parseResponse(answer({ "1": "!", "2": "!", "3": "!" }), 3);
+  assert.match(LLM.pickTurns(none, 1)[0].error, /向き/);
+  // 自信ありの読みが 2 つの向きで食い違うときは、自信ありにしない
+  const two = LLM.parseResponse(answer({ "1": "Σ3", "2": "!", "3": "Ω3" }), 3);
+  assert.equal(LLM.pickTurns(two, 1)[0].sure, false);
+});
+
+test("向きを確かめる表の説明は、組の数と ! の使い方を書く。ふだんの説明も ! を知らせる", () => {
+  const p = LLM.buildPrompt({ count: 6, turns: 3 });
+  assert.ok(p.includes("groups of 3") && p.includes('"!"') && p.includes('"1" to "6"'));
+  assert.ok(LLM.buildPrompt({ count: 4 }).includes('answer "!"'));
+  assert.equal(LLM.DEFAULT_MODEL, "gemini-3.8-flash");
+  assert.ok(LLM.DEFAULT_FALLBACKS.every(m => /flash-lite/.test(m)));
+});
+
+test("5 秒以上の間で回に分け、最後の回より前の画に印を付ける", () => {
+  const T = (s, e) => ({ start: s, end: e });
+  assert.deepEqual(LLM.earlierFlags([T(0, 300), T(800, 1000), T(7000, 7300), T(7600, 7800)]), [true, true, false, false]);
+  assert.deepEqual(LLM.earlierFlags([T(0, 300), T(800, 1000)]), [false, false]);
+  assert.deepEqual(LLM.earlierFlags([T(0, 300), T(6000, 6100), T(20000, 20100)]), [true, true, false]);
+  assert.deepEqual(LLM.earlierFlags([]), []);
+});
+
+test("灰色の回の答え（前の回>最後の回）を読む", () => {
+  const r = LLM.parseResponse(answer({ "1": "Σ5>Δ01", "2": "x>Δ2", "3": "Δ3>Δ3", "4": "none>Δ4", "5": "Σ5?>Δ01", "6": "a>b>c", "7": "Σ5>Q" }), 7);
+  assert.deepEqual(r[0], { read: "Δ01", sure: true, earlier: "Σ5" });
+  assert.deepEqual(r[1], { read: "Δ2", sure: true, earlier: null, cancelled: true });
+  assert.deepEqual(r[2], { read: "Δ3", sure: true, earlier: null });
+  assert.deepEqual(r[3], { read: "Δ4", sure: true });
+  assert.deepEqual(r[4], { read: "Δ01", sure: false, earlier: "Σ5" });
+  assert.ok(r[5].error && r[6].error);
+});
+
+test("灰色の画がある表のときだけ、灰色の読み方を説明する", () => {
+  assert.doesNotMatch(LLM.buildPrompt({ count: 4 }), /Gray strokes/);
+  const p = LLM.buildPrompt({ count: 4, gray: true });
+  assert.match(p, /Gray strokes/);
+  assert.match(p, /"Σ5>Δ01"/);
+  assert.match(p, /"x>Δ01"/);
+});
+
+test("placeCell は灰色の印を保つ", () => {
+  const a = [{ x: 0, y: 0 }, { x: 1, y: 1 }], b = [{ x: 2, y: 0 }, { x: 3, y: 1 }];
+  a.gray = true;
+  const out = LLM.placeCell([a, b], 10);
+  assert.equal(out[0].gray, true);
+  assert.equal(out[1].gray, undefined);
 });

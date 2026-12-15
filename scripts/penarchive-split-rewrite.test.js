@@ -67,3 +67,25 @@ test("前後の番号を手がかりにする: 形が近ければ直前 +1 の�
   assert.equal(off.readLog[0].auto, "1");
   assert.equal(off.notes.find(n => n.manifest.kind === "plain").manifest.pages.length, 1);   // 使わなければ今までどおり（チェック扱い）
 });
+
+// 宣言の向きを、宣言そのものの書き順（字を並べた向き）で決める
+function declOrder(xs, { stroke = "down", gapBefore = 0 } = {}) {
+  const { S, mk, line, body, pause } = strokes();
+  xs.forEach((x, i) => { if (i === 1 && gapBefore) pause(gapBefore); mk(stroke === "down" ? line([x, 4], [x, 10]) : line([x, 10], [x, 4]), 400); });
+  pause(3000); body(30, 6);
+  return organize(S, []).notes.flatMap(n => n.manifest.events).find(e => e.source !== "virtual");
+}
+
+test("宣言の字を左から右へ並べていれば 0°、右から左へ並べていれば逆さま（180°）と決める", () => {
+  assert.equal(declOrder([110, 114, 118]).rotation, 0);
+  assert.equal(declOrder([118, 114, 110], { stroke: "up" }).rotation, 180);
+});
+
+test("字が 1 つだけ（並びがない）なら書き順では決めず、本文の動きで決める", () => {
+  assert.equal(declOrder([114], { stroke: "up" }).rotation, 0);
+});
+
+test("5 秒以上あいた前の回は、並びの向きに使わない（最後の回だけで決める）", () => {
+  // 前の回に 1 画、間をあけて、最後の回で右から左へ 2 画
+  assert.equal(declOrder([110, 118, 114], { stroke: "up", gapBefore: 8000 }).rotation, 180);
+});
