@@ -9,7 +9,7 @@
 // - 転送は「残す」指定で頼む。ペンから消すのは、取り込んだあと（「取り込んだらペンから消す」が入のとき）と
 //   「ペンを空にする」を押したときだけ。どちらも、GitHub から読み直してそのノートの画がすべて保存されていると
 //   確かめてから、そのノートだけを消す（確かめられない画が 1 画でもあれば残す）。消している間は「書かないで」と出す。
-// - 書き込むのは raw/<YYYYMMDD>-<連番>.json（アプリと同じ形式）と、それに合わせた manifest・レポートだけ。
+// - 書き込むのは raw/<YYYYMMDD>-<連番>.json（アプリと同じ形式）と、それに合わせた manifest・レポート・宣言の筆跡（commands/）だけ。
 //   すでにある Stroke（同じ ID、またはリアルタイムとオフラインで二重に届いたもの）は加えないので、何度取り込んでも壊れない。
 // - PIN は、誤りの残りが少ないときは送らない（誤りが続くとペンが初期化され、データが消えるため）。
 // - 受け取った筆跡は、保存が済むまでこのブラウザ（localStorage）に控えておき、保存に失敗してもやり直せる。
@@ -811,6 +811,8 @@ async function savePending(direct = null) {
       const rep = E.buildReport([...L.base.values()].map(b => b.m), res, new Date(now));
       const json = { ...rep.json, id: r.name, replayedFrom: r.batch.strokes[0].id };
       files.push([`reports/${r.name}.json`, E.appleJSON(json)]);
+      // 宣言の筆跡（commands/<取り込み>.json。暗号化したライブラリでも平文）。新しい取り込みの分と、読みの変わった前の分
+      if (host.commandFileChanges) for (const f of await host.commandFileChanges(res, L.corr?.items || [], { name: r.name, strokes: r.batch.strokes })) files.push(f);
       summary = `, 新しいシート ${json.newPages}, 宣言 ${json.events.length}`;
     } catch (e) { r.message = "編成し直せなかったので、生データだけ保存しました（次の保存で整理し直されます）: " + e.message; }
     const message = `取り込み ${r.name}: Stroke ${r.added}${summary}（ブラウザ・ペン）`;
