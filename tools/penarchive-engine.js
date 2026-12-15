@@ -691,6 +691,11 @@ class CorrectionIndex {
         this.oks.add(c.ok);
       } else if (typeof c.confirmed === "string" || typeof c.confirmedThrough === "string") {
         // 宣言の確定の印（取り込みごと）。編成には使わない（ページが、確定していない取り込みの要確認を保留するのに使う）
+      } else if (c.unsure != null) {
+        // 自信のない宣言の印（宣言を確かめるエージェントが付ける）。編成には使わない（ページが「宣言の確認」として要確認に出す）
+        if (typeof c.unsure !== "string" || c.unsure === "") this.invalid.push(`${label}: unsure は宣言のキー（最初の画の ID）`);
+        else if (c.candidates != null && !(Array.isArray(c.candidates) && c.candidates.every(v => v === "none" || isDeclaration(v))))
+          this.invalid.push(`${label}: candidates は読みの配列（数字・記号つきの数字・"check"・"none"）`);
       } else {
         this.invalid.push(`${label}: 解釈できません`);
       }
@@ -2102,7 +2107,8 @@ function commandFiles({ notes, strokes, rawOf, corrections = [], format = A4_LAN
   for (const e of [...events.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))) {
     const name = rawOf.get(e.strokes[0]);
     if (name == null) continue;
-    const refs = corrections.filter(c => c && typeof c === "object" && Object.values(c).some(v => v === e.key || (typeof v === "string" && v.includes(e.key))))
+    // 自信のない宣言の印（unsure）は書き出さない（付けても外しても commands/ が変わらないように）
+    const refs = corrections.filter(c => c && typeof c === "object" && c.unsure == null && Object.values(c).some(v => v === e.key || (typeof v === "string" && v.includes(e.key))))
       .map(c => Object.fromEntries(COMMAND_FIELDS.filter(k => c[k] !== undefined).map(k => [k, c[k]])));
     const out = { key: e.key, time: new Date(+e.key.split("-")[0]).toISOString() };
     for (const k of COMMAND_EVENT_FIELDS) if (e[k] !== undefined) out[k] = e[k];
