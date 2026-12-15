@@ -217,7 +217,9 @@ function parseResponse(json, count) {
 // それでも駄目なら、予備のモデルに切り替えて同じことをする（無料枠の上限はモデルごとなので、切り替えると通ることが多い）
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
 const RETRY_DELAYS_MS = [2000, 5000, 12000];
-const DEFAULT_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+// 予備は Flash 系だけにする（Flash-Lite は宣言の手書きをうまく読めなかった）
+const DEFAULT_FALLBACKS = ["gemini-3.6-flash", "gemini-3.5-flash"];
+const isLite = m => /flash-lite/i.test(m);
 // 1 回の問い合わせを待つ上限。混み合うと応答がひどく遅れたり、接続が切れたりする（Safari では「Load failed」）。そのときは通信の失敗として聞き直す
 const TIMEOUT_MS = 90000;
 
@@ -338,7 +340,7 @@ function windowAround(i, n, max = SHEET.maxCells, after = 3) {
   return [start, Math.min(n, start + max)];
 }
 
-const api = { SESSION_GAP_MS, earlierFlags, GRAY, TURNS, pickTurns, DEFAULT_FALLBACKS, RETRY_DELAYS_MS, LAYOUTS, layoutFor, DEFAULT_MODEL, DEFAULT_RESOLUTION, windowsFor, ENDPOINT, SHEET, sheetScale, placeCell, sheetSize, renderSheet, buildPrompt, schema, requestBody, parseResponse, ask, chunks, windowAround, isRead };
+const api = { isLite, SESSION_GAP_MS, earlierFlags, GRAY, TURNS, pickTurns, DEFAULT_FALLBACKS, RETRY_DELAYS_MS, LAYOUTS, layoutFor, DEFAULT_MODEL, DEFAULT_RESOLUTION, windowsFor, ENDPOINT, SHEET, sheetScale, placeCell, sheetSize, renderSheet, buildPrompt, schema, requestBody, parseResponse, ask, chunks, windowAround, isRead };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenLLM = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

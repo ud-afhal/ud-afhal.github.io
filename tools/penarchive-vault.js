@@ -24,6 +24,15 @@ const MAX_ITERATIONS = 10000000;
 const MIN_PASSPHRASE = 12;
 const NEUTRAL_MESSAGE = "PenArchive: 更新（暗号化したライブラリ）";
 const ENVELOPE_PREFIX = `{"${ENVELOPE_KEY}":`;
+// 暗号化したライブラリでも平文で置くもの: 宣言の欄の筆跡の書き出し（commands/<取り込み>.json。DESIGN.md「漏れる情報」）。
+// 暗号を解かずに、宣言の読みの精度や不具合を調べられるようにするため。書くときは中身の形（format）も確かめる
+const COMMANDS_FORMAT = "penarchive-commands";
+const plainPath = p => /^commands\/[^/]+\.json$/.test(nfc(p));
+function checkPlainContent(path, text) {
+  let o = null;
+  try { o = JSON.parse(text); } catch {}
+  if (!o || o.format !== COMMANDS_FORMAT || !Array.isArray(o.commands)) throw new VaultError("plaintext", `${path} は宣言の筆跡の書き出しの形ではないので、平文では書きません`);
+}
 
 const te = new TextEncoder();
 const td = new TextDecoder("utf-8", { fatal: true });
@@ -268,6 +277,7 @@ async function readText(vault, path, text) {
     return text;
   }
   if (nfc(path) === VAULT_FILE) return text;
+  if (!isEnvelopeText(text) && plainPath(path)) return text;
   if (!isEnvelopeText(text)) {
     if (vault.file.requireEncrypted === true) throw new VaultError("plaintext", `${path} が暗号化されていません（移行の済んだライブラリでは受け付けません）`);
     return text;   // 移行の途中: まだ暗号化していない古いファイル
@@ -304,6 +314,7 @@ async function guardWrite(vault, apiPath, opts = {}) {
     for (const e of body.tree || []) {
       if (typeof e.content !== "string") { tree.push(e); continue; }
       if (nfc(e.path) === VAULT_FILE) { parseVaultFile(e.content); tree.push(e); continue; }
+      if (plainPath(e.path) && !isEnvelopeText(e.content)) { checkPlainContent(e.path, e.content); tree.push(e); continue; }
       if (isEnvelopeText(e.content)) {
         await open(vault.session, e.path, e.content);   // 同じ鍵・同じパスで封じたものか確かめる（違えば例外）
         tree.push(e); continue;
@@ -323,8 +334,8 @@ async function guardWrite(vault, apiPath, opts = {}) {
 }
 
 // ---------- 移行（計画だけ。実行はページからはまだしない） ----------
-// 暗号化しないで残すもの: vault.json、ドットで始まるもの（.gitattributes・.github/ など）、直下の README.md
-const keepPlain = p => { const q = nfc(p); return q === VAULT_FILE || q === "README.md" || q.split("/").some(s => s.startsWith(".")); };
+// 暗号化しないで残すもの: vault.json、ドットで始まるもの（.gitattributes・.github/ など）、直下の README.md、宣言の筆跡（commands/）
+const keepPlain = p => { const q = nfc(p); return q === VAULT_FILE || plainPath(q) || q === "README.md" || q.split("/").some(s => s.startsWith(".")); };
 /** files: [{ path, isEnvelope }]。暗号化し直すパスと、平文のまま残すパスを分ける */
 function planMigration(files) {
   const encrypt = [], keep = [], done = [];
@@ -381,7 +392,7 @@ async function copyEncrypted({ files, call, passphrase, branch = "main", iterati
   let tree = baseTree, chunk = [], size = 0, done = 0;
   const flush = async () => {
     if (!chunk.length) return;
-    for (const e of chunk) if (typeof e.content === "string" && nfc(e.path) !== VAULT_FILE && !TARGET_ALLOWED.has(nfc(e.path)) && !isEnvelopeText(e.content)) throw new VaultError("plaintext", "暗号化していない中身を送ろうとしたので止めました");
+    for (const e of chunk) if (typeof e.content === "string" && nfc(e.path) !== VAULT_FILE && !TARGET_ALLOWED.has(nfc(e.path)) && !plainPath(e.path) && !isEnvelopeText(e.content)) throw new VaultError("plaintext", "暗号化していない中身を送ろうとしたので止めました");
     tree = (await call("POST", `/git/trees`, { base_tree: tree, tree: chunk })).sha;
     chunk = []; size = 0;
   };
@@ -391,9 +402,10 @@ async function copyEncrypted({ files, call, passphrase, branch = "main", iterati
     onProgress(++done, plan.encrypt.length);
     if (size >= TREE_CHUNK_BYTES) await flush();
   }
-  // 平文のまま移すもの（.gitignore・README.md）。vault.json は新しいものにする
+  // 平文のまま移すもの（.gitignore・README.md・commands/）。vault.json は新しいものにする
   for (const path of plan.keep) if (nfc(path) !== VAULT_FILE) {
     const v = await byPath.get(path).read();
+    if (typeof v === "string" && plainPath(path)) checkPlainContent(path, v);
     if (typeof v === "string") chunk.push({ path, mode: "100644", type: "blob", content: v });
   }
   chunk.push({ path: VAULT_FILE, mode: "100644", type: "blob", content: vaultText });
@@ -404,7 +416,7 @@ async function copyEncrypted({ files, call, passphrase, branch = "main", iterati
 }
 
 const api = {
-  VAULT_FILE, FORMAT, VERSION, DEFAULT_ITERATIONS, MIN_ITERATIONS, MIN_PASSPHRASE, NEUTRAL_MESSAGE, VaultError,
+  plainPath, COMMANDS_FORMAT, VAULT_FILE, FORMAT, VERSION, DEFAULT_ITERATIONS, MIN_ITERATIONS, MIN_PASSPHRASE, NEUTRAL_MESSAGE, VaultError,
   createVault, parseVaultFile, unlock, rewrap, seal, open, readText, readBytes, guardWrite,
   isEnvelopeText, isEnvelopeBytes, rememberSession, recallSession, rememberedInfo, forgetSession, newRecoveryCode, normRecovery, normPassphrase, planMigration, buildMigrationTree, copyEncrypted,
 };

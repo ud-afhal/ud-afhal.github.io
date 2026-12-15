@@ -520,6 +520,46 @@ function describe(c) {
 // ---------- 保存 ----------
 // 最新の main に、保存していない変更を当てて編成し直し、入力と manifest・レポートを 1 つのコミットで書く。
 // manifest は中身が変わったものだけ（数値の最後の桁だけの違いは書かない）。main が先に進んでいたらやり直す。
+// ---- 宣言の筆跡の書き出し（commands/<取り込み>.json。暗号化したライブラリでも平文で置く。penarchive-vault.js の plainPath） ----
+/** Git の blob の SHA-1（平文のファイルは、木にある sha と比べれば読まずに変わったか分かる） */
+async function gitBlobSha(text) {
+  const body = new TextEncoder().encode(text), head = new TextEncoder().encode(`blob ${body.length}\0`);
+  const all = new Uint8Array(head.length + body.length); all.set(head); all.set(body, head.length);
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-1", all))].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+/** 編成の結果 res から、中身の変わった commands/*.json を [パス, 中身] で。batch: まだ保存していない取り込み（{ name, strokes }） */
+async function commandFileChanges(res, corrItems, batch = null) {
+  let strokes = L.strokes, rawOf = L.rawOf;
+  if (batch) {
+    strokes = new Map(strokes); rawOf = new Map(rawOf);
+    for (const x of batch.strokes) { strokes.set(x.id, x); rawOf.set(x.id, batch.name); }
+  }
+  const out = [];
+  for (const f of E.commandFiles({ notes: res.notes.map(n => n.manifest), strokes, rawOf, corrections: corrItems, format: res.format })) {
+    const cur = L.files.get(nfc(f.path));
+    if (cur && cur.sha === await gitBlobSha(f.json)) continue;
+    out.push([cur?.path || f.path, f.json]);
+  }
+  return out;
+}
+/** 過去の取り込みの分も含めて、宣言の筆跡を書き出す（設定のボタン）。変わったものだけを 1 つのコミットで */
+async function exportCommands() {
+  if (stagedCount()) return toast("未保存の変更を先に保存してください");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await loadAll(true);
+    const res = organizeWith(L.corr.items, L.pins, L.settings, L.templates);
+    const files = await commandFileChanges(res, L.corr.items);
+    if (!files.length) { await loadAll(); render(); return toast("宣言の筆跡は書き出し済みです"); }
+    const tree = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree,
+      tree: files.map(([path, content]) => ({ path, mode: "100644", type: "blob", content })) }) });
+    const commit = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message: `宣言の筆跡を書き出し（${files.length} ファイル、ブラウザ）`, tree: tree.sha, parents: [L.head.sha] }) });
+    try { await api(repoPath(`/git/refs/heads/${BRANCH}`), { method: "PATCH", body: JSON.stringify({ sha: commit.sha, force: false }) }); }
+    catch (e) { if ((e.status === 422 || e.status === 409) && attempt < 2) continue; throw e; }
+    await loadAll(); render();
+    return toast(`宣言の筆跡を ${files.length} ファイルに書き出しました`, 5000);
+  }
+}
+
 async function save() {
   if (!stagedCount()) return;
   $("#save").disabled = true;
@@ -566,6 +606,8 @@ async function save() {
         const rep = E.buildReport([...L.base.values()].map(b => b.m), res, new Date());
         put(`reports/${rep.id}.json`, E.appleJSON(rep.json));
       }
+      // 宣言の筆跡（commands/）も、読みや訂正が変わったものを一緒に書く（ほかに変更がないときは書かない）
+      if (files.length) for (const f of await commandFileChanges(res, allItems)) files.push(f);
       if (!files.length) { clearStaged(); toast("変更はありませんでした"); await loadAll(); render(); return; }
       const parts = [];
       if (canon(allItems) !== canon(L.corr.items)) parts.push(`訂正 ${add.length + delKeys.length + edits.length} 件`);
@@ -843,7 +885,8 @@ const llmConf = {
   // 画像の解像度（media_resolution）は high に固定（penarchive-llm.js）
   resolution: LLM.DEFAULT_RESOLUTION,
   // 主のモデルが混み合っているときなどに切り替える予備のモデル（順に試す）
-  get fallbacks() { try { const v = localStorage.getItem("pa.llm.fallbacks"); return v == null ? LLM.DEFAULT_FALLBACKS : v.split(/[,\s]+/).filter(Boolean); } catch { return LLM.DEFAULT_FALLBACKS; } },
+  // 前に保存した並びに Flash-Lite があっても使わない（宣言の手書きをうまく読めない）
+  get fallbacks() { try { const v = localStorage.getItem("pa.llm.fallbacks"); return v == null ? LLM.DEFAULT_FALLBACKS : v.split(/[,\s]+/).filter(m => m && !LLM.isLite(m)); } catch { return LLM.DEFAULT_FALLBACKS; } },
   // 1 枚の表に入れる宣言の数の上限（4〜64）
   get maxCells() { try { const v = parseInt(localStorage.getItem("pa.llm.maxCells"), 10); return Number.isFinite(v) ? Math.min(64, Math.max(4, v)) : LLM.SHEET.maxCells; } catch { return LLM.SHEET.maxCells; } },
   // 自信ありの読みを自動で保存する（既定はオン）
@@ -851,7 +894,7 @@ const llmConf = {
 };
 const llmResults = new Map();   // 宣言のキー → { busy } | { read, sure, model, sheet } | { error }（sure: Gemini が自信ありとした読み）
 let llmEval = null;             // これまでの宣言で試した結果 { running, stop, total, rows, message }
-const LLM_INTERVAL_MS = 4500;   // 無料枠の 1 分あたりの上限（Flash-Lite で 15 回ほど）に合わせた間隔
+const LLM_INTERVAL_MS = 12500;   // 無料枠の 1 分あたりの上限（Flash で 5 回ほど）に合わせた間隔
 
 /** 紙に書いた宣言（筆跡のあるもの）を時刻順に */
 function paperEvents() {
@@ -1161,7 +1204,7 @@ function viewSettings() {
   h += `<tr><td>送る形式</td><td><select data-setting="sendFormat">${[["pdf", "PDF（線を焼き込む）"], ["goodnotes", "GoodNotes（線を消せる）"]].map(([v, t]) => `<option value="${v}" ${s.sendFormat === v ? "selected" : ""}>${t}</option>`).join("")}</select></td><td></td></tr>`;
   h += `<tr><td>紙</td><td>${esc(s.paperFormatId)}</td><td></td></tr></table>`;
   h += `<p class="mute">変えると、保存のときに全体を整理し直します（送付・書き出し済みのページは変わりません）。編成 ${L.orgMs ?? "—"} ms。</p>`;
-  return h + viewRecognitionEval() + viewLLM() + viewVault();
+  return h + viewRecognitionEval() + viewCommands() + viewLLM() + viewVault();
 }
 // 認識の評価: 読みを直した宣言（と「このままでよい」にした数字の要確認）を正解として、形だけの読みと、前後の番号を使った読みを比べる。
 // 計算はこのブラウザの中だけ（編成の結果の readLog を使う）
@@ -1204,6 +1247,13 @@ function viewRecognitionEval() {
   if (v.pairs.length) h += `<h3 style="font-size:15px">多い読み違い（正解 → 形だけの読み）</h3><table>${v.pairs.map(([k, n]) => `<tr><td><code>${esc(k)}</code></td><td>${n} 件</td></tr>`).join("")}</table>`;
   if (v.chars.length) h += `<h3 style="font-size:15px">字ごとの読み違い</h3><table>${v.chars.map(([k, n]) => `<tr><td><code>${esc(k)}</code></td><td>${n} 件</td></tr>`).join("")}</table>`;
   return h;
+}
+function viewCommands() {
+  const have = [...L.files.keys()].filter(p => /^commands\/[^/]+\.json$/.test(p)).length, raws = L.raws.length;
+  let h = `<h2 style="margin-top:24px">宣言の筆跡の書き出し <span class="mute" style="font-size:13px;font-weight:400">commands/</span></h2>`;
+  h += `<p class="mute">宣言の欄の筆跡（点・時刻・向き）と、その読み・訂正を、取り込みごとに commands/ に書き出します。暗号化したライブラリでも、このファイルだけは平文で置きます（暗号を解かずに、読みの精度や不具合を調べられるように）。本文の筆跡・ノートの名前・訂正のメモは入りません。取り込みと保存のたびに、変わった分を一緒に書きます。</p>`;
+  h += `<p>今あるファイル ${have} 件（取り込み ${raws} 件。宣言のない取り込みにはファイルを作りません）</p>`;
+  return h + `<div class="bar"><button data-cmd-export>過去の取り込みの分も書き出す</button></div>`;
 }
 // 暗号化（試験的）。localStorage の pa.vaultExperimental が "1" のときか、ライブラリに vault.json があるときだけ出す
 let vaultShown = null;   // 作ったばかりの回復コード（この画面に一度だけ出す。保存しない）
@@ -1680,6 +1730,7 @@ document.addEventListener("click", async ev => {
     catch (x) { llmResults.set(k, { error: x.message }); }
     return render();
   }
+  if (t.closest("[data-cmd-export]")) { try { await exportCommands(); } catch (x) { toast("書き出せません: " + x.message, 6000); } return; }
   if (d.llmTwo) {
     // 消さずに書き足した前の回は、別のページの宣言として前に差し込む
     const r = llmResults.get(d.llmTwo); if (!r?.earlier) return;
@@ -1864,7 +1915,7 @@ $("#go").onclick = () => {
     return location.reload();
   } localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t); $("#loginErr").textContent = ""; start(); };
 // ペンから取り込む（penarchive-pen.js。Web Bluetooth のあるブラウザだけ。失敗してもほかの機能には響かない）
-try { window.PenArchivePen?.install({ L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
+try { window.PenArchivePen?.install({ commandFileChanges, L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
 start();
 </script>
 <script src="token-reveal.js"></script><!-- 一時的: トークン表示（移行用）。消すときはこの行と token-reveal.js -->

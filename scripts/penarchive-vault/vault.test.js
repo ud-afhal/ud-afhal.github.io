@@ -232,3 +232,22 @@ test("copyEncrypted: 大きなライブラリは木を何回かに分けて作�
   assert.ok(gh.log.filter(x => x.kind === "tree").length >= 2);
   assert.equal(gh.files().size, 7);
 });
+
+test("宣言の筆跡の書き出し（commands/*.json）だけは平文で書き、平文で読む", async () => {
+  const { file, session } = await make();
+  const strict = { file: { ...file, requireEncrypted: true }, session };
+  const cmd = JSON.stringify({ format: "penarchive-commands", version: 1, raw: "raw/20261209-001.json", commands: [] });
+  const out = JSON.parse((await V.guardWrite(strict, TREES, { method: "POST", body: JSON.stringify({ tree: [
+    { path: "commands/20261209-001.json", mode: "100644", type: "blob", content: cmd },
+    { path: "raw/20261209-001.json", mode: "100644", type: "blob", content: synthRaw },
+  ] }) })).body);
+  assert.equal(out.tree[0].content, cmd);
+  assert.ok(V.isEnvelopeText(out.tree[1].content));
+  assert.equal(await V.readText(strict, "commands/20261209-001.json", cmd), cmd);
+  // 形の違う中身・別の場所は平文では通さない
+  await assert.rejects(V.guardWrite(strict, TREES, { method: "POST", body: JSON.stringify({ tree: [{ path: "commands/x.json", mode: "100644", type: "blob", content: synthRaw }] }) }), e => e.code === "plaintext");
+  const deep = JSON.parse((await V.guardWrite(strict, TREES, { method: "POST", body: JSON.stringify({ tree: [{ path: "commands/a/b.json", mode: "100644", type: "blob", content: cmd }] }) })).body);
+  assert.ok(V.isEnvelopeText(deep.tree[0].content));
+  await assert.rejects(V.readText(strict, "raw/x.json", cmd), e => e.code === "plaintext");
+  assert.deepEqual(V.planMigration([{ path: "commands/20261209-001.json", isEnvelope: false }]).keep, ["commands/20261209-001.json"]);
+});

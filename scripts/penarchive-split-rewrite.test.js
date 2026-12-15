@@ -89,3 +89,29 @@ test("5 秒以上あいた前の回は、並びの向きに使わない（最後
   // 前の回に 1 画、間をあけて、最後の回で右から左へ 2 画
   assert.equal(declOrder([110, 118, 114], { stroke: "up", gapBefore: 8000 }).rotation, 180);
 });
+
+test("宣言の筆跡の書き出し: 取り込みごとに、宣言の画・読み・その宣言を指す訂正だけを入れる", () => {
+  const { S, mk, line, body, pause } = strokes();
+  [110, 114, 118].forEach(x => mk(line([x, 4], [x, 10]), 400));
+  pause(3000); body(30, 6);
+  const key = S[0].id;
+  const items = [{ command: key, read: "Σ01", memo: "個人的なメモ" }, { pageOf: S[5].id, note: "秘密のノート" }];
+  const r = organize(S, items);
+  const strokesMap = new Map(S.map(s => [s.id, s])), rawOf = new Map(S.map((s, i) => [s.id, i < 3 ? "20261210-001" : "20261210-002"]));
+  const files = E.commandFiles({ notes: r.notes.map(n => n.manifest), strokes: strokesMap, rawOf, corrections: items });
+  assert.deepEqual(files.map(f => f.path), ["commands/20261210-001.json"]);
+  const o = JSON.parse(files[0].json);
+  assert.equal(o.format, "penarchive-commands");
+  assert.equal(o.raw, "raw/20261210-001.json");
+  assert.equal(o.commands.length, 1);
+  const c = o.commands[0];
+  assert.equal(c.key, key);
+  assert.equal(c.read, "Σ01");
+  assert.equal(c.recognized, "111");
+  assert.equal(c.strokes.length, 3);
+  assert.deepEqual(Object.keys(c.strokes[0]), ["id", "x", "y", "dt", "f"]);
+  assert.deepEqual(c.corrections, [{ command: key, read: "Σ01" }]);
+  assert.ok(!files[0].json.includes("メモ") && !files[0].json.includes("秘密"));
+  // 同じ入力からは同じ中身
+  assert.equal(E.commandFiles({ notes: r.notes.map(n => n.manifest), strokes: strokesMap, rawOf, corrections: items })[0].json, files[0].json);
+});

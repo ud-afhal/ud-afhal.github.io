@@ -174,7 +174,7 @@ test("向きを確かめる表の説明は、組の数と ! の使い方を書�
   assert.ok(p.includes("groups of 3") && p.includes('"!"') && p.includes('"1" to "6"'));
   assert.ok(LLM.buildPrompt({ count: 4 }).includes('answer "!"'));
   assert.equal(LLM.DEFAULT_MODEL, "gemini-3.8-flash");
-  assert.ok(LLM.DEFAULT_FALLBACKS.every(m => /flash-lite/.test(m)));
+  assert.ok(LLM.DEFAULT_FALLBACKS.length && LLM.DEFAULT_FALLBACKS.every(m => /flash/.test(m) && !LLM.isLite(m)));
 });
 
 test("5 秒以上の間で回に分け、最後の回より前の画に印を付ける", () => {
