@@ -50,7 +50,7 @@ test("ask はキーをヘッダーで送り、画像を inline_data に入れる
   assert.deepEqual(body.contents[0].parts[1].mediaResolution, { level: "media_resolution_high" });
   assert.equal(r.resolution, "high");
   const limited = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: "quota" } }) });
-  await assert.rejects(LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: limited }), e => e.status === 429);
+  await assert.rejects(LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: limited, sleep: async () => {} }), e => e.status === 429 && /上限/.test(e.message));
   await assert.rejects(LLM.ask({ key: "", png: "A", count: 1, fetchImpl: ok }), /キー/);
 });
 
@@ -101,4 +101,43 @@ test("読む宣言を、前後の宣言を含む表の範囲にまとめる（1 
   assert.deepEqual(LLM.windowsFor([41, 40], 42, 16), [[26, 42]]);
   assert.deepEqual(LLM.windowsFor([3, 40], 42), [[0, 42]]);
   assert.deepEqual(LLM.windowsFor([], 42), []);
+});
+
+const res = (status, body) => ({ ok: status === 200, status, headers: { get: () => null }, json: async () => body });
+
+test("503 は間隔を広げて聞き直し、通ればそのモデルの答えを返す", async () => {
+  const waits = [], calls = [];
+  let n = 0;
+  const f = async url => { calls.push(url); return ++n < 3 ? res(503, { error: { message: "high demand" } }) : res(200, answer({ "1": "Δ7" })); };
+  const r = await LLM.ask({ key: "K", model: "main", png: "A", count: 1, fetchImpl: f, sleep: async ms => waits.push(ms) });
+  assert.equal(r[0].read, "Δ7");
+  assert.equal(r.model, "main");
+  assert.deepEqual(waits, LLM.RETRY_DELAYS_MS.slice(0, 2));
+  assert.ok(calls.every(u => u.includes("/main:")));
+});
+
+test("聞き直しても駄目なら予備のモデルに切り替える。サーバーが示した待ち時間は守る", async () => {
+  const waits = [], used = [];
+  const f = async url => {
+    const m = url.match(/models\/([^:]+):/)[1]; used.push(m);
+    if (m === "main") return res(429, { error: { message: "quota", details: [{ retryDelay: "20s" }] } });
+    return res(200, answer({ "1": "Π02" }));
+  };
+  const r = await LLM.ask({ key: "K", model: "main", fallbacks: ["spare"], png: "A", count: 1, fetchImpl: f, sleep: async ms => waits.push(ms) });
+  assert.equal(r.model, "spare");
+  assert.equal(r[0].read, "Π02");
+  assert.equal(used.filter(m => m === "main").length, LLM.RETRY_DELAYS_MS.length + 1);
+  assert.ok(waits.every(w => w >= 20000));
+});
+
+test("キーの誤り（400・403）は聞き直さず、予備のモデルにも切り替えない。404 のモデルは飛ばす。通信の失敗は聞き直す", async () => {
+  let calls = 0;
+  const bad = async () => { calls++; return res(403, { error: { message: "API key not valid" } }); };
+  await assert.rejects(LLM.ask({ key: "K", fallbacks: ["spare"], png: "A", count: 1, fetchImpl: bad, sleep: async () => {} }), e => e.status === 403);
+  assert.equal(calls, 1);
+  const missing = async url => url.includes("/gone:") ? res(404, { error: { message: "not found" } }) : res(200, answer({ "1": "3" }));
+  assert.equal((await LLM.ask({ key: "K", model: "gone", fallbacks: ["ok"], png: "A", count: 1, fetchImpl: missing, sleep: async () => {} })).model, "ok");
+  let k = 0;
+  const flaky = async () => { if (k++ === 0) throw new TypeError("Failed to fetch"); return res(200, answer({ "1": "check" })); };
+  assert.equal((await LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: flaky, sleep: async () => {} }))[0].read, "check");
 });

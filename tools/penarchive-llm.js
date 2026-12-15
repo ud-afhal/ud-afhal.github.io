@@ -162,31 +162,78 @@ function parseResponse(json, count) {
   return out;
 }
 
-/** 1 枚の表を聞く。失敗は例外（status つき。429 は枠の使い切り）。
- *  解像度の指定をモデルが受け付けない（400 で resolution に触れる）ときは、指定を外して 1 回だけ聞き直す（答えの resolution に実際の指定を入れる） */
-async function ask({ key, model = DEFAULT_MODEL, png, count, previous = null, resolution = DEFAULT_RESOLUTION, fetchImpl = (typeof fetch !== "undefined" ? fetch : null) }) {
-  if (!key) throw new Error("API キーがありません");
+// 混み合い（503）・回数の上限（429）・一時的なサーバーの失敗は、間隔を広げながら聞き直す。
+// それでも駄目なら、予備のモデルに切り替えて同じことをする（無料枠の上限はモデルごとなので、切り替えると通ることが多い）
+const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
+const RETRY_DELAYS_MS = [2000, 5000, 12000];
+const DEFAULT_FALLBACKS = ["gemini-3.1-flash-lite", "gemini-3.6-flash"];
+
+/** 答えの retryDelay（"30s"）か Retry-After を ms で。なければ null */
+function serverDelay(r, json) {
+  const d = (json?.error?.details || []).find(x => x?.retryDelay)?.retryDelay;
+  const m = typeof d === "string" && d.match(/^(\d+(?:\.\d+)?)s$/);
+  if (m) return Math.round(parseFloat(m[1]) * 1000);
+  const h = r?.headers?.get?.("retry-after");
+  return h && /^\d+$/.test(h) ? parseInt(h, 10) * 1000 : null;
+}
+
+/** 1 つのモデルに 1 回聞く（解像度の指定を受け付けないときは、指定を外して聞き直す）。失敗は例外（status つき。通信の失敗は status 0） */
+async function askOnce({ key, model, png, count, previous, resolution, fetchImpl }) {
   const post = res => fetchImpl(ENDPOINT + encodeURIComponent(model) + ":generateContent", {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": key },
     body: JSON.stringify(requestBody(png, buildPrompt({ count, previous }), count, res)),
     referrerPolicy: "no-referrer",
   });
-  let used = resolution, r = await post(used), json = null;
-  try { json = await r.json(); } catch {}
-  if (!r.ok && r.status === 400 && used && /resolution/i.test(json?.error?.message || "")) {
-    used = ""; r = await post(used); json = null;
+  const call = async res => {
+    let r;
+    try { r = await post(res); } catch (x) { const e = new Error(`Gemini API に届きません（${x.message}）`); e.status = 0; throw e; }
+    let json = null;
     try { json = await r.json(); } catch {}
-  }
+    return { r, json };
+  };
+  let used = resolution, { r, json } = await call(used);
+  if (!r.ok && r.status === 400 && used && /resolution/i.test(json?.error?.message || "")) { used = ""; ({ r, json } = await call(used)); }
   if (!r.ok) {
-    const e = new Error(r.status === 429 ? "無料枠の上限に達しました（しばらく待つか、明日また試してください）"
-      : `Gemini API のエラー ${r.status}${json?.error?.message ? ": " + json.error.message : ""}`);
-    e.status = r.status;
+    const e = new Error(`Gemini API のエラー ${r.status}${json?.error?.message ? ": " + json.error.message : ""}`);
+    e.status = r.status; e.delay = serverDelay(r, json);
     throw e;
   }
   const out = parseResponse(json, count);
   out.resolution = used;
   return out;
+}
+
+/** 1 枚の表を聞く。混み合いなどは間隔を広げて聞き直し、駄目なら fallbacks のモデルに切り替える。
+ *  答えの model に実際に答えたモデル、resolution に実際の解像度の指定を入れる。すべて失敗したら最後の例外（tried に試したモデル） */
+async function ask({ key, model = DEFAULT_MODEL, fallbacks = DEFAULT_FALLBACKS, png, count, previous = null, resolution = DEFAULT_RESOLUTION,
+  fetchImpl = (typeof fetch !== "undefined" ? fetch : null), sleep = ms => new Promise(r => setTimeout(r, ms)), onRetry = null }) {
+  if (!key) throw new Error("API キーがありません");
+  const models = [model, ...fallbacks.filter(m => m && m !== model)].filter((m, i, a) => a.indexOf(m) === i);
+  let last = null;
+  for (const m of models) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const out = await askOnce({ key, model: m, png, count, previous, resolution, fetchImpl });
+        out.model = m;
+        return out;
+      } catch (e) {
+        last = e;
+        const retryable = e.status === 0 || RETRY_STATUS.has(e.status);
+        if (!retryable) break;
+        if (attempt >= RETRY_DELAYS_MS.length) break;
+        const wait = Math.min(60000, Math.max(RETRY_DELAYS_MS[attempt], e.delay || 0));
+        if (onRetry) onRetry({ model: m, status: e.status, attempt: attempt + 1, wait });
+        await sleep(wait);
+      }
+    }
+    // 400・401・403 などはモデルを替えても直らない（キーや形の誤り）。404 はそのモデルがないだけなので次へ
+    if (!(last.status === 0 || last.status === 404 || RETRY_STATUS.has(last.status))) break;
+  }
+  if (last.status === 429) last.message = "無料枠の上限に達しました（予備のモデルでも同じでした。しばらく待つか、明日また試してください）";
+  else if (last.status === 503) last.message = "Gemini が混み合っています（予備のモデルでも同じでした）";
+  last.tried = models;
+  throw last;
 }
 
 /** 読む宣言（添字の昇順）を、それぞれ前後の宣言といっしょに入れた表の範囲にまとめる。1 枚に入る宣言はまとめて 1 回にする */
@@ -213,7 +260,7 @@ function windowAround(i, n, max = SHEET.maxCells, after = 3) {
   return [start, Math.min(n, start + max)];
 }
 
-const api = { LAYOUTS, layoutFor, DEFAULT_MODEL, DEFAULT_RESOLUTION, windowsFor, ENDPOINT, SHEET, sheetScale, placeCell, sheetSize, renderSheet, buildPrompt, schema, requestBody, parseResponse, ask, chunks, windowAround, isRead };
+const api = { DEFAULT_FALLBACKS, RETRY_DELAYS_MS, LAYOUTS, layoutFor, DEFAULT_MODEL, DEFAULT_RESOLUTION, windowsFor, ENDPOINT, SHEET, sheetScale, placeCell, sheetSize, renderSheet, buildPrompt, schema, requestBody, parseResponse, ask, chunks, windowAround, isRead };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenLLM = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
