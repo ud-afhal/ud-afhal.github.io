@@ -176,3 +176,37 @@ test("向きを確かめる表の説明は、組の数と ! の使い方を書�
   assert.equal(LLM.DEFAULT_MODEL, "gemini-3.8-flash");
   assert.ok(LLM.DEFAULT_FALLBACKS.every(m => /flash-lite/.test(m)));
 });
+
+test("5 秒以上の間で回に分け、最後の回より前の画に印を付ける", () => {
+  const T = (s, e) => ({ start: s, end: e });
+  assert.deepEqual(LLM.earlierFlags([T(0, 300), T(800, 1000), T(7000, 7300), T(7600, 7800)]), [true, true, false, false]);
+  assert.deepEqual(LLM.earlierFlags([T(0, 300), T(800, 1000)]), [false, false]);
+  assert.deepEqual(LLM.earlierFlags([T(0, 300), T(6000, 6100), T(20000, 20100)]), [true, true, false]);
+  assert.deepEqual(LLM.earlierFlags([]), []);
+});
+
+test("灰色の回の答え（前の回>最後の回）を読む", () => {
+  const r = LLM.parseResponse(answer({ "1": "Σ5>Δ01", "2": "x>Δ2", "3": "Δ3>Δ3", "4": "none>Δ4", "5": "Σ5?>Δ01", "6": "a>b>c", "7": "Σ5>Q" }), 7);
+  assert.deepEqual(r[0], { read: "Δ01", sure: true, earlier: "Σ5" });
+  assert.deepEqual(r[1], { read: "Δ2", sure: true, earlier: null, cancelled: true });
+  assert.deepEqual(r[2], { read: "Δ3", sure: true, earlier: null });
+  assert.deepEqual(r[3], { read: "Δ4", sure: true });
+  assert.deepEqual(r[4], { read: "Δ01", sure: false, earlier: "Σ5" });
+  assert.ok(r[5].error && r[6].error);
+});
+
+test("灰色の画がある表のときだけ、灰色の読み方を説明する", () => {
+  assert.doesNotMatch(LLM.buildPrompt({ count: 4 }), /Gray strokes/);
+  const p = LLM.buildPrompt({ count: 4, gray: true });
+  assert.match(p, /Gray strokes/);
+  assert.match(p, /"Σ5>Δ01"/);
+  assert.match(p, /"x>Δ01"/);
+});
+
+test("placeCell は灰色の印を保つ", () => {
+  const a = [{ x: 0, y: 0 }, { x: 1, y: 1 }], b = [{ x: 2, y: 0 }, { x: 3, y: 1 }];
+  a.gray = true;
+  const out = LLM.placeCell([a, b], 10);
+  assert.equal(out[0].gray, true);
+  assert.equal(out[1].gray, undefined);
+});
