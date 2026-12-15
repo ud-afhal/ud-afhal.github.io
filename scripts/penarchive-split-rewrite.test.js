@@ -138,3 +138,16 @@ test("宣言の確定の印（confirmed・confirmedThrough）は、編成を変�
   assert.deepEqual(b.invalid, []);
   assert.deepEqual(b.notes.map(n => n.manifest.pages.map(p => p.strokes.length)), a.notes.map(n => n.manifest.pages.map(p => p.strokes.length)));
 });
+
+test("自信のない宣言の印（unsure）は、編成も commands/ も変えず、形が違えば不正な訂正にする", () => {
+  const { S, mk, line, body, pause } = strokes();
+  mk(line([113, 3], [113, 7])); pause(5000); body(30, 4);
+  const key = S[0].id;
+  const a = organize(S, []), b = organize(S, [{ unsure: key, reason: "1 か 7 か", candidates: ["7", "check", "none"] }]);
+  assert.deepEqual(b.invalid, []);
+  assert.deepEqual(b.notes.map(n => n.manifest.pages.map(p => p.strokes.length)), a.notes.map(n => n.manifest.pages.map(p => p.strokes.length)));
+  const files = (r, corrections) => E.commandFiles({ notes: r.notes.map(n => n.manifest), strokes: new Map(S.map(s => [s.id, s])), rawOf: new Map(S.map(s => [s.id, "20261210-001"])), corrections });
+  assert.deepEqual(files(b, [{ unsure: key }]), files(a, []));
+  assert.equal(organize(S, [{ unsure: 3 }]).invalid.length, 1);
+  assert.equal(organize(S, [{ unsure: key, candidates: ["x"] }]).invalid.length, 1);
+});

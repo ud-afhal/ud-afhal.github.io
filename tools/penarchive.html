@@ -256,7 +256,7 @@ function appleJSON(v, ind = "") {
 //   例: { id: "pen", label: "ペン", when: () => !!window.PenArchivePen?.supported },
 const TABS = [
   { id: "notes", label: "ノート" },
-  { id: "pending", label: "要確認", badge: () => allPending().filter(q => !pendingDone(q) && !heldPage(q)).length },
+  { id: "pending", label: "要確認", badge: () => allPending().filter(q => !pendingDone(q) && !heldPage(q)).length + unansweredUnsure() },
   { id: "send", label: "送付", badge: () => pendingSends().length },
   { id: "papers", label: "論文" },
   { id: "pen", label: "ペン", when: () => !!window.PenArchivePen },
@@ -393,6 +393,47 @@ function unconfirmedRaws() {
 function pageUnconfirmed(p) {
   const ok = confirmState(); if (!ok || !p) return [];
   return [...new Set((p.strokes || []).map(id => L.rawOf.get(id)).filter(r => r && !ok(r)))].sort();
+}
+// ---------- 自信のない宣言（宣言の確認） ----------
+// 訂正 {"unsure": "<宣言のキー>", "reason": "…", "candidates": ["Λ01", "Δ01"]}（reason・candidates は無くてもよい）。
+// 宣言を確かめるエージェント（定期確認）が、自信を持って読めなかった宣言に付け、その取り込みには確定の印を書かない。
+// ページは、確認待ちの取り込みにこの印があれば、要確認の最初に「宣言の確認」として出す。持ち主が読みを選ぶ（訂正 command + read。
+// 今の読みのままでよいときも、その読みを訂正として書く）と、その宣言に答えたことになる。印の付いた宣言にすべて答えると、
+// その取り込みの {"confirmed": …} を足し、続けてその取り込みの宣言以外の要確認を出す（保存するまでは未保存の変更）
+/** 確認待ちの取り込みごとの、自信のない宣言 [{ key, item, answered }]。answered: 印より後に、その宣言の読みの訂正がある */
+function unsureByRaw(items = effectiveItems()) {
+  const ok = confirmState(items), out = new Map();
+  if (!ok) return out;
+  items.forEach((c, i) => {
+    if (typeof c.unsure !== "string") return;
+    const r = L.rawOf.get(c.unsure);
+    if (!r || ok(r)) return;
+    if (!out.has(r)) out.set(r, []);
+    const list = out.get(r);
+    if (list.some(x => x.key === c.unsure)) return;
+    list.push({ key: c.unsure, item: c, index: i });
+  });
+  for (const list of out.values()) for (const x of list)
+    x.answered = items.some((c, j) => j > x.index && c.command === x.key && c.read != null);
+  return out;
+}
+const unansweredUnsure = () => [...unsureByRaw().values()].flat().filter(x => !x.answered).length;
+/** その宣言に答えたことで、取り込みの自信のない宣言にすべて答えたなら、確定の印を足す（足した取り込みの名前を返す） */
+function confirmIfAnswered(key) {
+  const r = L.rawOf.get(key); if (!r) return null;
+  const list = unsureByRaw().get(r);
+  if (!list?.length || list.some(x => !x.answered)) return null;
+  staged.add.push({ confirmed: r });
+  return r;
+}
+// 確認待ちの取り込みも含めて編成したときの、紙に書いた宣言（宣言の確認に使う。表示・manifest には使わない）
+let waitEvOf = null, waitEv = null;
+function waitingEvents() {
+  if (waitEvOf === orgKey && waitEv) return waitEv;
+  const res = organizeWith(effectiveItems(), L.effPins || L.pins, effectiveSettings(), L.templates, true);
+  const m = new Map();
+  for (const { manifest: n } of res.notes) for (const e of n.events || []) if (e.source !== "virtual" && e.strokes?.length && !m.has(e.key)) m.set(e.key, e);
+  waitEvOf = orgKey; return waitEv = m;
 }
 const UNCONFIRMED_MSG = "このページの取り込みは、宣言の確認待ちです（宣言が確定してから、分ける・重ねるなどをしてください）";
 const effectiveSettings = () => staged.settings ? { ...(L.settings || {}), ...staged.settings } : L.settings;
@@ -542,6 +583,7 @@ function describe(c) {
   if (c.ok) return `確認済み: ${c.ok}`;
   if (c.confirmed) return `宣言を確定済みにする（取り込み ${c.confirmed}）`;
   if (c.confirmedThrough) return `宣言を確定済みにする（取り込み ${c.confirmedThrough} まで）`;
+  if (c.unsure) return `自信のない宣言（${fmtTime(keyTime(c.unsure))}）${c.reason ? `: ${c.reason}` : ""}`;
   if (c.command && c.read === "none") return `宣言を取り消す（${fmtTime(keyTime(c.command))}）`;
   if (c.command) return `読み直し: ${c.read}`;
   if (c.newBinder) return `${c.symbol} を新しいバインダに（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))} 以降）`;
@@ -715,7 +757,8 @@ function renderTree() {
   const pend = n => (n.pending || []).length;
   let h = statusBar();
   const waiting = unconfirmedRaws().length;
-  if (waiting) h += `<div class="mute" style="font-size:12px;margin:4px 0 8px">宣言の確認待ちの取り込み ${waiting} 件（まだ表示していません） <button class="link" data-tab="pending">要確認へ</button></div>`;
+  if (waiting) { const u = unansweredUnsure();
+    h += `<div class="mute" style="font-size:12px;margin:4px 0 8px">宣言の確認待ちの取り込み ${waiting} 件（まだ表示していません）${u ? `。<span class="warn">確かめる宣言 ${u} 件</span>` : ""} <button class="link" data-tab="pending">要確認へ</button></div>`; }
   for (const b of L.binders) {
     if (!b.notes.some(vis)) continue;
     h += `<div class="binder"><span>${symTag(b)}${b.title === b.symbol && symTag(b) ? "" : esc(b.title)}</span>${b.kind === "lettered" ? `<button class="link more-btn" data-binder-menu="${esc(b.id)}" title="バインダの操作">⋯</button>` : ""}</div>`;
@@ -877,11 +920,43 @@ function heldPage(q) {
   const f = q.page && q.note.pages.find(x => x.id === q.page);
   return f ? pageUnconfirmed(f).length > 0 : !!(q.anchor && confirmState() && !confirmState()(L.rawOf.get(q.anchor)));
 }
+/** 確認待ちの取り込み r の宣言の確認。unsure: 自信のない宣言、evs: その取り込みの宣言（時刻順） */
+function viewDeclCheck(r, unsure, evs) {
+  const open = unsure.filter(x => !x.answered);
+  let h = `<div style="border-left:3px solid ${open.length ? "#c80" : "#bbb"};padding-left:10px;margin:10px 0 16px">`;
+  h += `<div><b>取り込み <code>${esc(r)}</code></b> <span class="mute">宣言 ${evs.length} 件${unsure.length ? `・確かめる宣言 ${open.length} / ${unsure.length} 件` : ""}</span></div>`;
+  if (unsure.length) {
+    h += `<p class="mute" style="font-size:13px;margin:4px 0">定期確認が自信を持って読めなかった宣言です。正しい読みを選んでください（今の読みでよければ「この読みでよい」）。すべて答えると、この取り込みの宣言を確定し、続けてこの取り込みのページの要確認を出します。</p>`;
+    h += `<table><tr><th></th><th>日時</th><th>今の読み</th><th></th></tr>`;
+    for (const x of unsure) {
+      const e = evs.find(y => y.key === x.key);
+      const cur = e?.read || null, cands = [...(x.item.candidates || []), e?.recognized, ...(e?.alternatives || [])].filter(v => v && v !== cur);
+      h += `<tr${x.answered ? ` style="opacity:.45"` : ""}><td>${prevSVG(e?.preview, true)}</td><td style="white-space:nowrap">${esc(fmtTime(keyTime(x.key)))}</td>`;
+      h += `<td>${cur ? `<b>${esc(llmLabel(cur))}</b>` : `<span class="mute">（読めない）</span>`}${x.answered ? ` <span class="mute" style="font-size:12px">答えた</span>` : ""}${x.item.reason ? `<div class="mute" style="font-size:12px">${esc(x.item.reason)}</div>` : ""}</td><td>`;
+      if (cur && !x.answered) h += `<button data-read="${esc(x.key)}" data-v="${esc(cur)}">この読みでよい（${esc(llmLabel(cur))}）</button>`;
+      h += readUI(x.key, cur, [...new Set(cands)]) + `</td></tr>`;
+    }
+    h += `</table>`;
+  }
+  const rest = evs.filter(e => !unsure.some(x => x.key === e.key));
+  if (rest.length) h += `<details class="more"><summary>${unsure.length ? "ほかの宣言" : "この取り込みの宣言"}（${rest.length}）</summary>${rest.map(e => `<details class="more" style="margin:2px 0 2px 8px"><summary>${prevSVG(e.preview)} <b>${esc(e.read ? llmLabel(e.read) : "（読めない）")}</b> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${esc(fmtTime(keyTime(e.key)))}</span></summary>${readUI(e.key, e.read, [e.recognized, ...(e.alternatives || [])].filter(v => v && v !== e.read))}</details>`).join("")}</details>`;
+  h += `<div class="bar" style="margin-top:6px"><button data-confirm-raw="${esc(r)}" title="宣言を確定済みにして、この取り込みのページの要確認を出します">${open.length ? "残りもこのままで確定する" : "確定済みにする"}</button></div>`;
+  return h + `</div>`;
+}
 function viewPending() {
   const all = allPending(), held = all.filter(heldPage), items = all.filter(q => !heldPage(q));
   const waiting = unconfirmedRaws();
   let head = "";
-  if (waiting.length) head = `<p class="mute">宣言が確定するまで、次の取り込みはノートにも要確認にも出しません: ${waiting.map(r => `<code>${esc(r)}</code> <button class="link" data-confirm-raw="${esc(r)}" title="宣言を確定済みにして、この取り込みのページの要確認を出します">確定済みにする</button>`).join("、")}${held.length ? `<br>宣言以外の要確認 ${held.length} 件は、宣言が確定してから出します。` : ""}</p>`;
+  if (waiting.length) {
+    const unsure = unsureByRaw(), ev = waitingEvents();
+    const byRaw = new Map();
+    for (const e of ev.values()) { const r = L.rawOf.get(e.strokes[0]); if (!r) continue; if (!byRaw.has(r)) byRaw.set(r, []); byRaw.get(r).push(e); }
+    // 自信のない宣言のある取り込みを先に（その中では名前の順）
+    const order = waiting.slice().sort((a, b) => (unsure.has(a) ? 0 : 1) - (unsure.has(b) ? 0 : 1) || a.localeCompare(b));
+    head += `<h3 style="margin-top:8px">宣言の確認</h3><p class="mute">次の取り込みは、宣言が確定するまでノートにも要確認にも出しません。${held.length ? `宣言以外の要確認 ${held.length} 件は、宣言が確定してから出します。` : ""}</p>`;
+    for (const r of order) head += viewDeclCheck(r, unsure.get(r) || [], (byRaw.get(r) || []).sort((a, b) => (a.key < b.key ? -1 : 1)));
+  }
+  if (head) head += `<h3>${waiting.length ? "確定した取り込みの要確認" : ""}</h3>`;
   if (!items.length) return `<h2>要確認</h2>${head}<p class="mute">ありません</p>`;
   let h = `<h2>要確認</h2>${head}`;
   h += `<table><tr><th></th><th>ノート</th><th>内容</th><th></th></tr>`;
@@ -1696,7 +1771,12 @@ document.addEventListener("click", async ev => {
     if (!(v === "none" || v === "check" || /^([ΓΔΘΛΞΠΣΥΦΨΩ])?\d{1,4}$/.test(v) && /\d/.test(v))) return toast("例: Σ3・01・check・none");
     // 同じ宣言への未保存の読みの訂正は、新しいものに置き換える（記号を何度か替えても 1 件）
     staged.add = staged.add.filter(c => !(c.command === d.read && c.read != null));
-    return stage({ command: d.read, read: v }); }
+    staged.add.push({ command: d.read, read: v });
+    // 自信のない宣言にすべて答えたら、その取り込みの宣言を確定して、続きの要確認を出す
+    const done = confirmIfAnswered(d.read);
+    renderStaged(); render();
+    if (done) toast(`取り込み ${done} の宣言を確定しました（未保存）。続けて、この取り込みのページの要確認を出します`, 6000);
+    return; }
   if (d.del != null) { const i = +d.del; staged.del.has(i) ? staged.del.delete(i) : staged.del.add(i); renderStaged(); return render(); }
   if (d.unstage != null) { staged.add.splice(+d.unstage, 1); renderStaged(); return render(); }
   if (d.restoreNote) return restore(c => c.note === d.restoreNote && !c.pageOf);
