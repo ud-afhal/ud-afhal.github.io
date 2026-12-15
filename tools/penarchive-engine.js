@@ -689,6 +689,8 @@ class CorrectionIndex {
         else this.invalid.push(`${label}: ${c.note != null ? "note" : "binder"} に対する指定がありません`);
       } else if (c.ok != null) {
         this.oks.add(c.ok);
+      } else if (typeof c.confirmed === "string" || typeof c.confirmedThrough === "string") {
+        // 宣言の確定の印（取り込みごと）。編成には使わない（ページが、確定していない取り込みの要確認を保留するのに使う）
       } else {
         this.invalid.push(`${label}: 解釈できません`);
       }

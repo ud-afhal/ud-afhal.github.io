@@ -256,7 +256,7 @@ function appleJSON(v, ind = "") {
 //   例: { id: "pen", label: "ペン", when: () => !!window.PenArchivePen?.supported },
 const TABS = [
   { id: "notes", label: "ノート" },
-  { id: "pending", label: "要確認", badge: () => allPending().filter(q => !pendingDone(q)).length },
+  { id: "pending", label: "要確認", badge: () => allPending().filter(q => !pendingDone(q) && !heldPage(q)).length },
   { id: "send", label: "送付", badge: () => pendingSends().length },
   { id: "papers", label: "論文" },
   { id: "pen", label: "ペン", when: () => !!window.PenArchivePen },
@@ -372,6 +372,29 @@ function effectiveItems() {
   const items = L.corr.items.map((c, i) => staged.edit.get(i) || c).filter((c, i) => !staged.del.has(i));
   return items.concat(staged.add);
 }
+// ---------- 宣言の確定（取り込みごと） ----------
+// 訂正 {"confirmed": "20261215-001"}（その取り込み）・{"confirmedThrough": "20261215-001"}（名前の順でそこまでの取り込みすべて）。
+// 宣言を確定させてから、宣言以外の要確認（分ける・重なり・向き・紙のコードなど）を出す。誤った宣言の上にページの訂正を重ねないため。
+// 印が 1 つもないライブラリでは、すべて確定済みとして扱う（この仕組みを使っていない）
+function confirmState(items = effectiveItems()) {
+  const one = new Set(); let through = null, any = false;
+  for (const c of items) {
+    if (typeof c.confirmed === "string") { one.add(c.confirmed); any = true; }
+    if (typeof c.confirmedThrough === "string") { any = true; if (through == null || c.confirmedThrough > through) through = c.confirmedThrough; }
+  }
+  return any ? r => one.has(r) || (through != null && r <= through) : null;
+}
+/** 宣言が確定していない取り込み（名前の順） */
+function unconfirmedRaws() {
+  const ok = confirmState(); if (!ok) return [];
+  return L.raws.map(r => r.id).filter(r => !ok(r)).sort();
+}
+/** このページに、宣言が確定していない取り込みの筆跡があれば、その取り込みの一覧 */
+function pageUnconfirmed(p) {
+  const ok = confirmState(); if (!ok || !p) return [];
+  return [...new Set((p.strokes || []).map(id => L.rawOf.get(id)).filter(r => r && !ok(r)))].sort();
+}
+const UNCONFIRMED_MSG = "このページの取り込みは、宣言の確認待ちです（宣言が確定してから、分ける・重ねるなどをしてください）";
 const effectiveSettings = () => staged.settings ? { ...(L.settings || {}), ...staged.settings } : L.settings;
 const organizeWith = (corrItems, pins, settings, templates) => E.organize({
   raws: L.rawList, corrections: { ...L.corr, items: corrItems }, pins, settings, templates, recognitionCache: recCache,
@@ -509,6 +532,8 @@ function describe(c) {
   if (c.note && c.exclude) return `ノート「${nt(c.note)}」を外す`;
   if (c.binder && c.title) return `バインダ名「${bd(c.binder)}」→「${c.title}」`;
   if (c.ok) return `確認済み: ${c.ok}`;
+  if (c.confirmed) return `宣言を確定済みにする（取り込み ${c.confirmed}）`;
+  if (c.confirmedThrough) return `宣言を確定済みにする（取り込み ${c.confirmedThrough} まで）`;
   if (c.command && c.read === "none") return `宣言を取り消す（${fmtTime(keyTime(c.command))}）`;
   if (c.command) return `読み直し: ${c.read}`;
   if (c.newBinder) return `${c.symbol} を新しいバインダに（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))} 以降）`;
@@ -742,7 +767,9 @@ function viewPage(n) {
   const notes = L.notes.filter(x => x.id !== n.id);
   const others = n.pages.filter(x => x.id !== p.id);
   const pinned = p.orientationBy === "pinned" || p.frozen || p.sent;
+  const waitRaws = pageUnconfirmed(p);
   let h = `<div class="bar"><button data-back>← ${esc(n.title)}</button><button data-step="-1" ${si > 0 ? "" : "disabled"}>‹</button><span>${si + 1} / ${shown.length}</span><button data-step="1" ${si < shown.length - 1 ? "" : "disabled"}>›</button></div>`;
+  if (waitRaws.length) h += `<p class="mute" style="border-left:3px solid #c80;padding-left:8px">宣言の確認待ちの取り込み（${waitRaws.map(esc).join("、")}）の筆跡があります。宣言が確定するまで、分ける・つなぐ・重ねる・移す・並べ替え・向き・ゴミ箱へはできません。 <button class="link" data-confirm-raw="${esc(waitRaws.join(" "))}">確定済みにする</button></p>`;
   const nS = p.strokes?.length || 0; cut = Math.min(cut, Math.max(0, nS - 1));
   h += `<div class="detail"><div class="big"><div id="bigSvg">${pageSVG(p, L.strokes, undefined, cut, zoneMarks(n, p), splitEnd(p, cut))}</div>`;
   h += `<input type="range" id="cut" min="0" max="${Math.max(0, nS - 1)}" value="${cut}"><div class="bar" style="margin:4px 0 8px"><span id="cutAt" class="mute" style="font-size:13px">${cutLabel(p)}</span></div>`;
@@ -833,10 +860,20 @@ function pendingDone(q) {
     || ((q.kind === "overlap" || q.kind === "suspectMerged" || q.kind === "paperChange") && c.split === true && c.before === q.anchor)
     || (q.kind === "orientation" && c.pageOf === q.anchor && c.orientation != null));
 }
+// 宣言そのものの要確認（宣言が確定する前でも出す）
+const isDeclLike = q => isDeclPending(q) || q.kind === "lateStrike";
+function heldPage(q) {
+  if (isDeclLike(q)) return false;
+  const f = q.page && q.note.pages.find(x => x.id === q.page);
+  return f ? pageUnconfirmed(f).length > 0 : !!(q.anchor && confirmState() && !confirmState()(L.rawOf.get(q.anchor)));
+}
 function viewPending() {
-  const items = allPending();
-  if (!items.length) return `<h2>要確認</h2><p class="mute">ありません</p>`;
-  let h = `<h2>要確認</h2>`;
+  const all = allPending(), held = all.filter(heldPage), items = all.filter(q => !heldPage(q));
+  const waiting = unconfirmedRaws();
+  let head = "";
+  if (waiting.length) head = `<p class="mute">宣言の確認待ちの取り込み: ${waiting.map(r => `<code>${esc(r)}</code> <button class="link" data-confirm-raw="${esc(r)}" title="宣言を確定済みにして、この取り込みのページの要確認を出します">確定済みにする</button>`).join("、")}${held.length ? `<br>宣言以外の要確認 ${held.length} 件は、宣言が確定してから出します。` : ""}</p>`;
+  if (!items.length) return `<h2>要確認</h2>${head}<p class="mute">ありません</p>`;
+  let h = `<h2>要確認</h2>${head}`;
   h += `<table><tr><th></th><th>ノート</th><th>内容</th><th></th></tr>`;
   for (const q of items) {
     const cmd = isDeclPending(q);
@@ -1519,6 +1556,7 @@ document.addEventListener("click", async ev => {
   if (d.menuMove) return stage({ pageOf: d.key, note: d.menuMove });
   if (d.pickOne) { picking = true; picked.clear(); picked.add(d.pickOne); return render(); }
   if ("pick" in d) { picking = !picking; picked.clear(); return render(); }
+  if (d.bulk && L.notes.find(x => x.id === sel.note)?.pages.some(p => picked.has(p.id) && pageUnconfirmed(p).length)) return toast(UNCONFIRMED_MSG, 5000);
   if (d.bulk === "merge") {
     const n = L.notes.find(x => x.id === sel.note); const ps = n.pages.filter(p => picked.has(p.id));
     if (ps.length < 2) return toast("2 枚以上選んでください");
@@ -1552,6 +1590,11 @@ document.addEventListener("click", async ev => {
   if (d.keyIn) {
     const inp = document.querySelector(`[data-read-in="${CSS.escape(d.keyIn)}"]`);
     inp.value = d.k === "⌫" ? inp.value.slice(0, -1) : inp.value + d.k; return;
+  }
+  if (d.confirmRaw) { for (const r of d.confirmRaw.split(" ")) stage({ confirmed: r }); return; }
+  if (d.act && ["split", "join", "merge", "after", "move", "exclude", "orient"].includes(d.act)) {
+    const n = L.notes.find(x => x.id === sel.note), p = n?.pages.find(x => x.id === (d.pid || sel.page));
+    if (pageUnconfirmed(p).length) return toast(UNCONFIRMED_MSG, 5000);
   }
   if (d.act) {
     const k = d.key;
@@ -1615,6 +1658,7 @@ document.addEventListener("click", async ev => {
     if (d.act === "exclude") return stage({ pageOf: k, exclude: true });
   }
   if (d.ok) return stage({ ok: d.ok });
+  if ((d.pendSplit || d.pendOrient) && confirmState() && !confirmState()(L.rawOf.get(d.pendSplit || d.pendOrient))) return toast(UNCONFIRMED_MSG, 5000);
   if (d.pendSplit) return stage({ before: d.pendSplit, split: true });
   if (d.pendOrient) return stage({ pageOf: d.pendOrient, orientation: +d.v });
   if (d.dgK) { const inp = t.closest(".dg")?.querySelector("[data-dg-in]"); if (inp) inp.value = d.dgK === "⌫" ? inp.value.slice(0, -1) : (inp.value + d.dgK).slice(0, 4); return; }

@@ -128,5 +128,13 @@ test("選んだページを、別のノートのページに重ねる（訂正 p
   // Σ の 2 枚目（追記の宣言を書き忘れた分）を、Δ の 1 枚目に重ねる
   const r = organize(S, [...base, { pageOf: S[c].id, into: S[a].id }]);
   assert.deepEqual(pagesBy(r), { Δ: [7], Σ: [5] });
-  assert.deepEqual(r.corrections?.invalid ?? [], []);
+  assert.deepEqual(r.invalid, []);
+});
+
+test("宣言の確定の印（confirmed・confirmedThrough）は、編成を変えず、不正な訂正にもしない", () => {
+  const { S, body, pause } = strokes();
+  body(15, 3); pause(60000); body(30, 4);
+  const a = organize(S, []), b = organize(S, [{ confirmed: "20261210-001" }, { confirmedThrough: "20261209-009" }]);
+  assert.deepEqual(b.invalid, []);
+  assert.deepEqual(b.notes.map(n => n.manifest.pages.map(p => p.strokes.length)), a.notes.map(n => n.manifest.pages.map(p => p.strokes.length)));
 });
