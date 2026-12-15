@@ -839,7 +839,7 @@ const llmConf = {
   get key() { try { return localStorage.getItem("pa.llm.key") || ""; } catch { return ""; } },
   get model() { try { return localStorage.getItem("pa.llm.model") || LLM.DEFAULT_MODEL; } catch { return LLM.DEFAULT_MODEL; } },
 };
-const llmResults = new Map();   // 宣言のキー → { busy } | { read, confidence, note, model } | { error }
+const llmResults = new Map();   // 宣言のキー → { busy } | { read, sure, model, sheet } | { error }（sure: Gemini が自信ありとした読み）
 let llmEval = null;             // これまでの宣言で試した結果 { running, stop, total, rows, message }
 const LLM_INTERVAL_MS = 4500;   // 無料枠の 1 分あたりの上限（Flash-Lite で 15 回ほど）に合わせた間隔
 
@@ -872,7 +872,7 @@ function llmUI(anchor) {
   if (r?.error) h += `<span class="warn" style="font-size:12px;align-self:center">${esc(r.error)}</span>`;
   if (r?.read) {
     h += `<span class="mute" style="font-size:12px;align-self:center">Gemini の読み:</span><button data-read="${esc(anchor)}" data-v="${esc(r.read)}">${esc(llmLabel(r.read))} を採用</button>`;
-    h += `<span class="mute" style="font-size:12px;align-self:center">${r.confidence != null ? `確信度 ${r.confidence.toFixed(2)}` : ""}${r.note ? `・${esc(r.note)}` : ""}${r.sheet ? `（宣言 ${r.sheet[0]}〜${r.sheet[1]} 件目の表で）` : ""}</span>`;
+    h += `<span class="mute" style="font-size:12px;align-self:center">${r.sure ? "自信あり" : `<span class="warn">自信なし</span>`}${r.sheet ? `（宣言 ${r.sheet[0]}〜${r.sheet[1]} 件目の表で）` : ""}</span>`;
   }
   return h + `</div>`;
 }
@@ -894,12 +894,15 @@ function viewLLM() {
   const rows = llmEval.rows, done = rows.filter(r => r.llm != null);
   const hit = k => done.filter(r => r[k] === r.truth).length;
   h += `<p>${llmEval.running ? `${rows.length} / ${llmEval.total} 件目…` : `${rows.length} / ${llmEval.total} 件`}${llmEval.message ? ` <span class="warn">${esc(llmEval.message)}</span>` : ""}</p>`;
-  if (done.length) h += `<p>今の読みと一致: <b>Gemini ${hit("llm")} / ${done.length}</b>・このページの認識 ${hit("engine")} / ${done.length}</p>`;
+  if (done.length) {
+    const sure = done.filter(r => r.sure), sureHit = sure.filter(r => r.llm === r.truth).length;
+    h += `<p>今の読みと一致: <b>Gemini ${hit("llm")} / ${done.length}</b>（自信ありの答えでは ${sureHit} / ${sure.length}）・このページの認識 ${hit("engine")} / ${done.length}</p>`;
+  }
   h += `<table><tr><th></th><th>日時</th><th>今の読み</th><th>認識</th><th>Gemini</th></tr>`;
   for (const r of rows.slice().reverse()) {
     const mark = (v, ok) => v == null ? "" : `<span${ok ? "" : ` class="warn"`}>${esc(llmLabel(v))}</span>`;
     h += `<tr><td>${prevSVG(eventOf(r.key)?.preview)}</td><td>${esc(fmtTime(keyTime(r.key)))}<div class="mute" style="font-size:12px">表 ${r.sheet}</div></td><td>${esc(llmLabel(r.truth))}${r.corrected ? ` <span class="mute" style="font-size:12px">訂正</span>` : ""}</td><td>${mark(r.engine, r.engine === r.truth)}</td>`
-      + `<td>${r.error ? `<span class="warn" style="font-size:12px">${esc(r.error)}</span>` : `${mark(r.llm, r.llm === r.truth)}${r.confidence != null ? ` <span class="mute" style="font-size:12px">${r.confidence.toFixed(2)}</span>` : ""}${r.note ? `<div class="mute" style="font-size:12px">${esc(r.note)}</div>` : ""}`}</td></tr>`;
+      + `<td>${r.error ? `<span class="warn" style="font-size:12px">${esc(r.error)}</span>` : `${mark(r.llm, r.llm === r.truth)}${r.sure === false ? ` <span class="mute" style="font-size:12px">自信なし</span>` : ""}`}</td></tr>`;
   }
   return h + `</table>`;
 }
@@ -924,7 +927,7 @@ async function llmRunEval() {
         err = x.message; break;
       }
     }
-    rows.forEach((row, j) => { if (err) row.error = err; else { const r = res[j]; if (r.error) row.error = r.error; else Object.assign(row, { llm: r.read, confidence: r.confidence, note: r.note }); } });
+    rows.forEach((row, j) => { if (err) row.error = err; else { const r = res[j]; if (r.error) row.error = r.error; else Object.assign(row, { llm: r.read, sure: r.sure }); } });
     llmEval.message = "";
     if (err) { llmEval.message = err; break; }
     if (tab === "settings") render();
@@ -951,8 +954,8 @@ document.addEventListener("click", e => {
   else if (a === "stop") { if (llmEval) llmEval.stop = true; }
   else if (a === "csv") {
     const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const lines = [["key", "time", "truth", "corrected", "engine", "gemini", "confidence", "note", "error"].join(",")]
-      .concat(llmEval.rows.map(r => [r.key, fmtTime(keyTime(r.key)), r.truth, r.corrected ? 1 : 0, r.engine, r.llm, r.confidence, r.note, r.error].map(q).join(",")));
+    const lines = [["key", "time", "truth", "corrected", "engine", "gemini", "sure", "error"].join(",")]
+      .concat(llmEval.rows.map(r => [r.key, fmtTime(keyTime(r.key)), r.truth, r.corrected ? 1 : 0, r.engine, r.llm, r.sure == null ? "" : r.sure ? 1 : 0, r.error].map(q).join(",")));
     download(`gemini-宣言の読み-${llmConf.model}.csv`, "﻿" + lines.join("\n"), "text/csv");
   }
 });

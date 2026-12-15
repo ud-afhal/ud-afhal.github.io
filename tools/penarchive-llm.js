@@ -5,7 +5,8 @@
 // - 各マスの上に、灰色の帯に白抜きの活字で「No.k」を付ける。手書きの黒い線と見た目をはっきり分け、マスの中には何も書き足さない。
 // - マスの枠は薄い灰色の細い線にする（黒い線だと取り消し線や字の一部と取り違えやすい）。
 // - 1 枚の中では全マス同じ縮尺で描く（マスごとに拡大すると、小さな点や汚れが字に見えてしまう）。
-// - 1 枚は 4 列 × 4 行の 16 マスまで。答えは番号つきの JSON で返させ、番号で照らし合わせる（抜け・重複は誤りとして扱う）。
+// - 1 枚は 4 列 × 4 行の 16 マスまで。答えは番号をキーにした短い JSON（{"1":"Δ7","2":"Σ01?"}）で返させ、番号で照らし合わせる。
+//   自信がない読みにだけ末尾に "?" を付けさせる（理由や確信度の数値は出させない。出力のトークンを節約する）。
 //
 // - 送るのは宣言の筆跡だけを描いた PNG と、読み方の説明（記号の一覧・表の直前の宣言の読み）だけ。リポジトリ名・本文・トークンは送らない。
 // - 結果は候補として見せるだけ。採用したときだけ、ふつうの訂正（corrections.json の command + read）になる。
@@ -106,33 +107,26 @@ function buildPrompt({ count, previous = null }) {
     "- Read what is written. Use the sequence only to choose between readings that look equally plausible; never let it override what is clearly written.",
   ];
   if (previous) lines.push("", `The declaration written just before No.1 was "${previous}".`);
-  lines.push("", `Answer format: {"items": [{"no": 1, "read": "<declaration, check, or none>", "confidence": <0 to 1>, "note": "<short reason, in Japanese>"}, ...]} with exactly one item for each of No.1 to No.${count}.`);
+  lines.push("", `Answer format: one JSON object whose keys are the cell numbers "1" to "${count}" and whose values are the readings, e.g. {"1": "Δ7", "2": "check", "3": "Σ01?"}. Add "?" at the end of a reading only when you are not sure of it. No other text.`);
   return lines.join("\n");
 }
 
-const SCHEMA = {
-  type: "OBJECT",
-  properties: {
-    items: {
-      type: "ARRAY",
-      items: {
-        type: "OBJECT",
-        properties: { no: { type: "INTEGER" }, read: { type: "STRING" }, confidence: { type: "NUMBER" }, note: { type: "STRING" } },
-        required: ["no", "read", "confidence"],
-      },
-    },
-  },
-  required: ["items"],
-};
+/** 答えの形（"1"〜"count" をキー、読みを値にした 1 つのオブジェクト）。番号の抜けを API の側でも防ぐ */
+function schema(count) {
+  const properties = {};
+  for (let i = 1; i <= count; i++) properties[String(i)] = { type: "STRING" };
+  return { type: "OBJECT", properties, required: Object.keys(properties), propertyOrdering: Object.keys(properties) };
+}
 
-function requestBody(png, prompt) {
+function requestBody(png, prompt, count) {
   return {
     contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: "image/png", data: png } }] }],
-    generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: SCHEMA },
+    generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: schema(count) },
   };
 }
 
-/** API の答えから、マスごとの {read, confidence, note} か {error} の配列（長さ count、No.1 が先頭）を取り出す。全体が読めなければ例外 */
+/** API の答えから、マスごとの {read, sure} か {error} の配列（長さ count、No.1 が先頭）を取り出す。全体が読めなければ例外。
+ *  読みの末尾の "?" は「自信がない」の印（sure: false） */
 function parseResponse(json, count) {
   const text = (json?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("").trim();
   if (!text) {
@@ -141,19 +135,15 @@ function parseResponse(json, count) {
   }
   let o;
   try { o = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { throw new Error("答えを JSON として読めません: " + text.slice(0, 80)); }
-  const list = Array.isArray(o) ? o : o?.items;
-  if (!Array.isArray(list)) throw new Error("答えに items がありません");
-  const out = Array.from({ length: count }, () => ({ error: "答えにこの番号がありません" }));
-  const seen = new Set();
-  for (const it of list) {
-    const no = Number(it?.no);
-    if (!Number.isInteger(no) || no < 1 || no > count) continue;
-    if (seen.has(no)) { out[no - 1] = { error: "同じ番号の答えが 2 つあります" }; continue; }
-    seen.add(no);
-    const read = String(it.read ?? "").normalize("NFC").replace(/\s+/g, "");
-    if (!isRead(read)) { out[no - 1] = { error: `宣言の形ではない答え: ${read || "（空）"}` }; continue; }
-    const c = Number(it.confidence);
-    out[no - 1] = { read, confidence: Number.isFinite(c) ? Math.max(0, Math.min(1, c)) : null, note: typeof it.note === "string" ? it.note : "" };
+  if (!o || typeof o !== "object" || Array.isArray(o)) throw new Error("答えの形が違います");
+  const out = [];
+  for (let no = 1; no <= count; no++) {
+    const v = o[String(no)];
+    if (typeof v !== "string") { out.push({ error: "答えにこの番号がありません" }); continue; }
+    let read = v.normalize("NFC").replace(/\s+/g, "");
+    const sure = !read.endsWith("?") && !read.endsWith("？");
+    read = read.replace(/[?？]+$/, "");
+    out.push(isRead(read) ? { read, sure } : { error: `宣言の形ではない答え: ${read || "（空）"}` });
   }
   return out;
 }
@@ -164,7 +154,7 @@ async function ask({ key, model = DEFAULT_MODEL, png, count, previous = null, fe
   const r = await fetchImpl(ENDPOINT + encodeURIComponent(model) + ":generateContent", {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": key },
-    body: JSON.stringify(requestBody(png, buildPrompt({ count, previous }))),
+    body: JSON.stringify(requestBody(png, buildPrompt({ count, previous }), count)),
     referrerPolicy: "no-referrer",
   });
   let json = null;
@@ -192,7 +182,7 @@ function windowAround(i, n, max = SHEET.maxCells, after = 3) {
   return [start, Math.min(n, start + max)];
 }
 
-const api = { DEFAULT_MODEL, ENDPOINT, SHEET, sheetScale, placeCell, sheetSize, renderSheet, buildPrompt, requestBody, parseResponse, ask, chunks, windowAround, isRead };
+const api = { DEFAULT_MODEL, ENDPOINT, SHEET, sheetScale, placeCell, sheetSize, renderSheet, buildPrompt, schema, requestBody, parseResponse, ask, chunks, windowAround, isRead };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenLLM = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -7,37 +7,38 @@ const LLM = require("../tools/penarchive-llm.js");
 
 const answer = o => ({ candidates: [{ content: { parts: [{ text: typeof o === "string" ? o : JSON.stringify(o) }] } }] });
 
-test("番号つきの答えを、番号の順の配列にする（順不同・抜け・重複・形の違う答え）", () => {
-  const r = LLM.parseResponse(answer({ items: [
-    { no: 3, read: "Δ6", confidence: 0.9, note: "閉じた三角形" },
-    { no: 1, read: "Σ 01", confidence: 2 },
-    { no: 4, read: "A6", confidence: 0.5 },
-    { no: 5, read: "2", confidence: 0.5 }, { no: 5, read: "3", confidence: 0.5 },
-    { no: 9, read: "1", confidence: 0.5 },
-  ] }), 5);
-  assert.deepEqual(r[0], { read: "Σ01", confidence: 1, note: "" });
+test("番号をキーにした答えを、番号の順の配列にする（抜け・形の違う答え・自信なしの印）", () => {
+  const r = LLM.parseResponse(answer({ "3": "Δ6", "1": "Σ 01", "4": "A6", "5": "Π02?", "9": "1" }), 5);
+  assert.deepEqual(r[0], { read: "Σ01", sure: true });
   assert.match(r[1].error, /番号がありません/);
-  assert.equal(r[2].read, "Δ6");
+  assert.deepEqual(r[2], { read: "Δ6", sure: true });
   assert.match(r[3].error, /宣言の形ではない/);
-  assert.match(r[4].error, /2 つ/);
+  assert.deepEqual(r[4], { read: "Π02", sure: false });
+  assert.deepEqual(LLM.parseResponse(answer('```json\n{"1":"check？"}\n```'), 1)[0], { read: "check", sure: false });
 });
 
 test("答え全体が読めないときは例外にする", () => {
   assert.throws(() => LLM.parseResponse(answer("Δ6"), 1), /JSON/);
-  assert.throws(() => LLM.parseResponse(answer({ read: "Δ6" }), 1), /items/);
+  assert.throws(() => LLM.parseResponse(answer(["Δ6"]), 1), /形/);
   assert.throws(() => LLM.parseResponse({ promptFeedback: { blockReason: "SAFETY" } }, 1), /SAFETY/);
+});
+
+test("答えの形は 1〜count をすべて必須のキーにする", () => {
+  const sc = LLM.schema(3);
+  assert.deepEqual(sc.required, ["1", "2", "3"]);
+  assert.equal(sc.properties["2"].type, "STRING");
 });
 
 test("説明にはマスの数と、渡したときだけ直前の宣言が入る", () => {
   const p = LLM.buildPrompt({ count: 7 });
-  assert.ok(p.includes("table of 7") && p.includes("No.7"));
+  assert.ok(p.includes("table of 7") && p.includes("No.7") && p.includes('"1" to "7"'));
   assert.ok(!p.includes("just before"));
   assert.ok(LLM.buildPrompt({ count: 2, previous: "Δ5" }).includes('"Δ5"'));
 });
 
 test("ask はキーをヘッダーで送り、画像を inline_data に入れる。429 は status つきの例外", async () => {
   let seen;
-  const ok = async (url, opts) => { seen = { url, opts }; return { ok: true, status: 200, json: async () => answer({ items: [{ no: 1, read: "Π02", confidence: 0.7 }, { no: 2, read: "check", confidence: 0.9 }] }) }; };
+  const ok = async (url, opts) => { seen = { url, opts }; return { ok: true, status: 200, json: async () => answer({ "1": "Π02", "2": "check?" }) }; };
   const r = await LLM.ask({ key: "K", model: "m-1", png: "AAAA", count: 2, fetchImpl: ok });
   assert.deepEqual(r.map(x => x.read), ["Π02", "check"]);
   assert.equal(seen.url, LLM.ENDPOINT + "m-1:generateContent");
@@ -45,6 +46,7 @@ test("ask はキーをヘッダーで送り、画像を inline_data に入れる
   const body = JSON.parse(seen.opts.body);
   assert.equal(body.contents[0].parts[1].inline_data.data, "AAAA");
   assert.ok(body.contents[0].parts[0].text.includes("table of 2"));
+  assert.deepEqual(body.generationConfig.responseSchema.required, ["1", "2"]);
   const limited = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: "quota" } }) });
   await assert.rejects(LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: limited }), e => e.status === 429);
   await assert.rejects(LLM.ask({ key: "", png: "A", count: 1, fetchImpl: ok }), /キー/);
