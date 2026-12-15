@@ -829,7 +829,7 @@ function pendingDone(q) {
   const cmd = isDeclPending(q);
   return effectiveItems().some(c => c.ok === q.key || (cmd && c.command === q.anchor)
     || (q.kind === "lateStrike" && c.command != null && (c.command === q.anchor || c.command === q.value))
-    || ((q.kind === "overlap" || q.kind === "suspectMerged") && c.split === true && c.before === q.anchor)
+    || ((q.kind === "overlap" || q.kind === "suspectMerged" || q.kind === "paperChange") && c.split === true && c.before === q.anchor)
     || (q.kind === "orientation" && c.pageOf === q.anchor && c.orientation != null));
 }
 function viewPending() {
@@ -842,8 +842,8 @@ function viewPending() {
     const done = pendingDone(q);
     h += `<tr${done ? ` style="opacity:.45"` : ""}><td>${prevSVG(q.preview || (q.anchor && eventOf(q.anchor)?.preview), true)}</td><td>${esc(q.note.title)}${q.page ? `<br><button class="link" style="white-space:nowrap" data-goto="${esc(q.note.id)}|${esc(q.page)}">ページ</button>` : ""}</td><td>${esc(q.reason || q.kind)}${q.value ? ` <code>${esc(q.value)}</code>` : ""}</td><td>`;
     h += `<button data-ok="${esc(q.key)}">このままでよい</button>`;
-    if ((q.kind === "overlap" || q.kind === "suspectMerged") && q.anchor)
-      h += ` <button data-pend-split="${esc(q.anchor)}" title="${q.kind === "overlap" ? "重ねて書き始めた位置から" : "疑わしい位置から"}新しいページにします">別の紙だった（ここから分ける）</button>`;
+    if ((q.kind === "overlap" || q.kind === "suspectMerged" || q.kind === "paperChange") && q.anchor)
+      h += ` <button data-pend-split="${esc(q.anchor)}" title="${q.kind === "overlap" ? "重ねて書き始めた位置から" : q.kind === "paperChange" ? "コードが変わった位置から" : "疑わしい位置から"}新しいページにします">別の紙だった（ここから分ける）</button>`;
     if (q.kind === "orientation" && q.anchor)
       h += `<div class="keys">${[0, 90, 180, 270].map(r => `<button data-pend-orient="${esc(q.anchor)}" data-v="${r}">${r}°</button>`).join("")}</div>`;
     if (cmd) h += llmUI(q.anchor) + readUI(q.anchor, q.value, q.alternatives);

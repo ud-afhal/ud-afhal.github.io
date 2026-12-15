@@ -255,6 +255,9 @@ class PageSummary {
   }
 }
 
+/** 紙のコード（section.owner.book.page）。ないときは null */
+function paperKey(pg) { return pg ? `${pg.section}.${pg.owner}.${pg.book}.${pg.page}` : null; }
+
 const LayoutEstimator = {
   likelyAnotherSheet(page, windowStrokes, previousEnd, rotation, fmt) {
     if (windowStrokes.length < 10 || page.strokes <= 0) return false;
@@ -751,6 +754,7 @@ class Engine {
     this.splitOrigin = new Map();     // 訂正 split で作ったページ → { from: 分けたもとのページ, order: 訂正の順 }
     this.epochGapMs = Math.trunc(ctx.settings.epochGapMinutes * 60000);
     this.minGapMs = Math.trunc(ctx.settings.layoutMinGapSeconds * 1000);
+    this.lastPaper = new Map(); // ページ id → 最後に足した筆跡の紙のコード
     this.stats = { events: 0, outOfRange: 0, recognized: 0 };
     this.reindex();
   }
@@ -1513,6 +1517,14 @@ class Engine {
     if (!loc) return;
     const p = this.notes[loc[0]].pages[loc[1]];
     if (p.strokes.length && p.strokes[0] < st.epochStart && p.addedFrom == null && !ctx.pins.isPinnedPage(p.id)) p.addedFrom = s.id;
+    // 宣言のないまま紙のコードが変わった（表から裏へ移ったのに宣言を書き忘れた）: 要確認に出す。
+    // 表と裏でコードが違う紙のための検出。同じコードで刷った紙では、重なりの判定（likelyAnotherSheet）が拾う
+    const pk = paperKey(s.stroke.page);
+    const lastPk = this.lastPaper.get(p.id) ?? (p.strokes.length ? paperKey(this.items.get(p.strokes[p.strokes.length - 1])?.stroke.page) : null);
+    if (pk != null && p.strokes.length && lastPk != null && pk !== lastPk && !ctx.pins.isPinnedPage(p.id)) {
+      p.paperChanges = (p.paperChanges || []).concat([s.id]);
+    }
+    if (pk != null) this.lastPaper.set(p.id, pk);
     p.strokes.push(s.id);
     if (p.paper == null && s.stroke.page) p.paper = { ...s.stroke.page };
     // Swift では PageSummary は値型。ほかのページの要約を書き換えないように写してから足す
@@ -1657,6 +1669,7 @@ function pendingItems(nb, corrections) {
   }
   for (const s of nb.pages) {
     if (s.excluded === true) continue;
+    for (const p of s.paperChanges || []) P("paper:" + p, "paperChange", s.id, p, "宣言のないまま紙のコードが変わった（裏に宣言を書き忘れたのではないか）", null);
     for (const p of s.overlaps || []) P("overlap:" + p, "overlap", s.id, p, "既存の筆記に重ねて書いている（別の紙ではないか。ページ番号の書き忘れ）", null);
     if (s.orientationBy === "auto?" && (s.orientation !== 0 || s.strokes.length >= 30))
       P("orient:" + s.id, "orientation", s.id, s.strokes[0], `紙の向きの判定が曖昧（仮に ${s.orientation}°）`, String(s.orientation));
