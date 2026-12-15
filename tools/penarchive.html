@@ -346,7 +346,7 @@ async function loadAll(quiet = false) {
     .sort((a, b) => b.id.localeCompare(a.id));
   await loadStrokes();
   orgKey = null;
-  if (!quiet) derive();
+  if (!quiet) { derive(); llmAutoSoon(); }
   $("#head").textContent = "";
 }
 
@@ -838,6 +838,12 @@ const LLM = window.PenLLM;
 const llmConf = {
   get key() { try { return localStorage.getItem("pa.llm.key") || ""; } catch { return ""; } },
   get model() { try { return localStorage.getItem("pa.llm.model") || LLM.DEFAULT_MODEL; } catch { return LLM.DEFAULT_MODEL; } },
+  // 画像の解像度（media_resolution）は high に固定（penarchive-llm.js）
+  resolution: LLM.DEFAULT_RESOLUTION,
+  // 1 枚の表に入れる宣言の数の上限（4〜64）
+  get maxCells() { try { const v = parseInt(localStorage.getItem("pa.llm.maxCells"), 10); return Number.isFinite(v) ? Math.min(64, Math.max(4, v)) : LLM.SHEET.maxCells; } catch { return LLM.SHEET.maxCells; } },
+  // 自信ありの読みを自動で保存する（既定はオン）
+  get auto() { try { return localStorage.getItem("pa.llm.auto") !== "0"; } catch { return true; } },
 };
 const llmResults = new Map();   // 宣言のキー → { busy } | { read, sure, model, sheet } | { error }（sure: Gemini が自信ありとした読み）
 let llmEval = null;             // これまでの宣言で試した結果 { running, stop, total, rows, message }
@@ -854,13 +860,13 @@ const llmPrev = ev => ev && /^([ΓΔΘΛΞΠΣΥΦΨΩ])?\d{1,4}$/.test(ev.read 
 /** 時刻順の宣言 evs の [a, b) を 1 枚の表にして聞く。答えはマスごと（No.1 が evs[a]） */
 async function llmAskSheet(evs, a, b) {
   const png = LLM.renderSheet(evs.slice(a, b).map(llmCell));
-  return LLM.ask({ key: llmConf.key, model: llmConf.model, png, count: b - a, previous: llmPrev(evs[a - 1]) });
+  return LLM.ask({ key: llmConf.key, model: llmConf.model, resolution: llmConf.resolution, png, count: b - a, previous: llmPrev(evs[a - 1]) });
 }
 /** その宣言を、前後の宣言といっしょに 1 枚の表にして聞く。表に入った宣言の答えはすべて覚えておく（ほかの要確認にも出る） */
 async function llmAsk(key) {
   const evs = paperEvents(), i = evs.findIndex(e => e.key === key);
   if (i < 0) throw new Error("宣言が見つかりません");
-  const [a, b] = LLM.windowAround(i, evs.length);
+  const [a, b] = LLM.windowAround(i, evs.length, llmConf.maxCells);
   const res = await llmAskSheet(evs, a, b);
   res.forEach((r, j) => llmResults.set(evs[a + j].key, { ...r, model: llmConf.model, sheet: [a + 1, b] }));
 }
@@ -877,18 +883,70 @@ function llmUI(anchor) {
   return h + `</div>`;
 }
 
+// ---- 自信ありの読みを自動で保存する ----
+// ページを開いたとき・取り込みや保存で読み直したときに、まだ聞いていない要確認の宣言を、前後の宣言といっしょに表にして聞く。
+// Gemini が自信ありとした読みは、今の読みと違えば読みの訂正（command + read）、同じなら「このままでよい」（ok）として、
+// メモ「Gemini 自動」を付けてそのまま保存する。自信なしの答えは要確認に候補として出すだけ。
+// 一度聞いた宣言は、この端末で覚えておき（pa.llm.asked）、もう一度は聞かない（無料枠を使い切らないため）。
+// ほかに未保存の変更があるときは、混ぜて保存しないように何もしない。
+let llmAutoState = { running: false, last: "" };
+const llmAsked = {
+  get() { try { return new Set(JSON.parse(localStorage.getItem("pa.llm.asked") || "[]")); } catch { return new Set(); } },
+  add(keys) { try { const s = this.get(); keys.forEach(k => s.add(k)); localStorage.setItem("pa.llm.asked", JSON.stringify([...s].slice(-2000))); } catch {} },
+};
+function llmAutoSoon() { if (llmConf.key && llmConf.auto && !llmAutoState.running) setTimeout(() => llmAuto().catch(x => toast("Gemini の自動読み取り: " + x.message, 6000)), 0); }
+async function llmAuto() {
+  if (llmAutoState.running || !llmConf.key || !llmConf.auto || stagedCount() || !L.res) return;
+  const asked = llmAsked.get();
+  const targets = allPending().filter(q => isDeclPending(q) && !pendingDone(q) && !asked.has(q.anchor));
+  if (!targets.length) return;
+  llmAutoState.running = true;
+  try {
+    const evs = paperEvents(), index = new Map(evs.map((e, i) => [e.key, i]));
+    const idx = [...new Set(targets.map(q => index.get(q.anchor)).filter(i => i != null))];
+    const wins = LLM.windowsFor(idx, evs.length, llmConf.maxCells);
+    const answers = new Map();
+    for (const [n, [a, b]] of wins.entries()) {
+      if (n) await new Promise(r => setTimeout(r, LLM_INTERVAL_MS));
+      const res = await llmAskSheet(evs, a, b);
+      res.forEach((r, j) => { const k = evs[a + j].key; answers.set(k, r); llmResults.set(k, { ...r, model: llmConf.model, sheet: [a + 1, b] }); });
+    }
+    llmAsked.add(targets.map(q => q.anchor).filter(k => answers.has(k)));
+    if (stagedCount()) { render(); return toast("Gemini の答えを要確認に出しました（未保存の変更があるので自動では保存しません）", 6000); }
+    const memo = `Gemini 自動（${llmConf.model}）`;
+    let fixed = 0, confirmed = 0;
+    const doneAnchor = new Set();
+    for (const q of targets) {
+      const r = answers.get(q.anchor);
+      if (!r?.read || !r.sure) continue;
+      const cur = eventOf(q.anchor)?.read ?? null;
+      if (r.read !== cur) { if (!doneAnchor.has(q.anchor)) { staged.add.push({ command: q.anchor, read: r.read, memo }); doneAnchor.add(q.anchor); fixed += 1; } }
+      else { staged.add.push({ ok: q.key, memo }); confirmed += 1; }
+    }
+    const unsure = targets.length - fixed - confirmed;
+    llmAutoState.last = `${fmtTime(new Date())}: ${targets.length} 件を聞き、読みを直したもの ${fixed} 件・そのままでよいもの ${confirmed} 件を保存${unsure ? `、自信なし ${unsure} 件は要確認に残しました` : ""}`;
+    if (!fixed && !confirmed) { render(); return toast(llmAutoState.last, 6000); }
+    renderStaged();
+    await save();
+    toast("Gemini: " + llmAutoState.last, 8000);
+  } finally { llmAutoState.running = false; }
+}
+
 function viewLLM() {
   const key = llmConf.key;
   let h = `<h2 style="margin-top:24px">宣言を Gemini に読ませる <span class="mute" style="font-size:13px;font-weight:400">試験的</span></h2>`;
-  h += `<p class="mute">キーを入れると、要確認の宣言に「Gemini に聞く」ボタンが出ます。押したときだけ、その宣言と前後の宣言（${LLM.SHEET.maxCells} 件まで）の筆跡を番号つきの表にした 1 枚の画像と、読み方の説明（使う記号の一覧・表の直前の宣言の読み）を Google の Gemini API に送ります。ノートの本文・リポジトリ名・GitHub のトークンは送りません。答えは候補として出すだけで、採用したときにふつうの訂正になります。</p>`;
+  h += `<p class="mute">キーを入れると、要確認の宣言に「Gemini に聞く」ボタンが出ます。押したときだけ、その宣言と前後の宣言（${llmConf.maxCells} 件まで）の筆跡を番号つきの表にした 1 枚の画像と、読み方の説明（使う記号の一覧・表の直前の宣言の読み）を Google の Gemini API に送ります。ノートの本文・リポジトリ名・GitHub のトークンは送りません。答えは候補として出すだけで、採用したときにふつうの訂正になります。</p>`;
   h += `<p class="mute">無料枠では、送った画像と答えが Google の製品の改善（学習）に使われ、人が読むこともあります。キーはこのブラウザ（localStorage）にだけ保存します。キーは <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> で作れます。</p>`;
   h += `<table><tr><td>API キー</td><td><input id="llmKey" type="password" autocomplete="off" size="28" placeholder="${key ? "保存済み（変えるときだけ入れる）" : "AIza…"}"></td><td></td></tr>`;
-  h += `<tr><td>モデル</td><td><input id="llmModel" size="28" value="${esc(llmConf.model)}"></td><td class="mute">既定 ${esc(LLM.DEFAULT_MODEL)}</td></tr></table>`;
+  h += `<tr><td>モデル</td><td><input id="llmModel" size="28" value="${esc(llmConf.model)}"></td><td class="mute">既定 ${esc(LLM.DEFAULT_MODEL)}</td></tr>`;
+  h += `<tr><td>1 枚の表に入れる宣言の数</td><td><input id="llmMax" type="number" min="4" max="64" size="6" value="${llmConf.maxCells}"></td><td class="mute">既定 ${LLM.SHEET.maxCells}（4〜64）。少ないほどマスを大きく描きます</td></tr>`;
+  h += `<tr><td>自信ありの読みを自動で保存</td><td><label><input type="checkbox" id="llmAuto"${llmConf.auto ? " checked" : ""}> する</label></td><td class="mute">開いたときと取り込みのあとに、まだ聞いていない要確認の宣言を聞き、自信ありの答えをメモ「Gemini 自動」付きの訂正として保存します</td></tr></table>`;
+  if (llmAutoState.last) h += `<p class="mute">前回の自動読み取り: ${esc(llmAutoState.last)}</p>`;
   h += `<div class="bar"><button data-llm-act="save">保存</button>${key ? ` <button data-llm-act="forget">キーを消す</button>` : ""}</div>`;
   if (!key) return h;
   const n = paperEvents().filter(e => e.read).length;
   h += `<h3 style="margin-top:18px">これまでの宣言で試す</h3>`;
-  h += `<p class="mute">紙に書いた宣言 ${n} 件を、書いた順に ${LLM.SHEET.maxCells} 件までの表にまとめて Gemini に聞き、今の読み（訂正を含む）と、このページの認識の読みを比べます。枠は ${LLM.chunks(n).length} 回分使います。採用はしません（訂正は増えません）。</p>`;
+  h += `<p class="mute">紙に書いた宣言 ${n} 件を、書いた順に ${llmConf.maxCells} 件までの表にまとめて Gemini に聞き、今の読み（訂正を含む）と、このページの認識の読みを比べます。枠は ${LLM.chunks(n, llmConf.maxCells).length} 回分使います。採用はしません（訂正は増えません）。</p>`;
   h += `<div class="bar">${llmEval?.running ? `<button data-llm-act="stop">止める</button>` : `<button data-llm-act="eval">始める</button>`}${llmEval?.rows?.length && !llmEval.running ? ` <button data-llm-act="csv">結果を CSV で保存</button>` : ""}</div>`;
   if (!llmEval) return h;
   const rows = llmEval.rows, done = rows.filter(r => r.llm != null);
@@ -909,7 +967,7 @@ function viewLLM() {
 
 async function llmRunEval() {
   const evs = paperEvents().filter(e => e.read);
-  const parts = LLM.chunks(evs.length);
+  const parts = LLM.chunks(evs.length, llmConf.maxCells);
   llmEval = { running: true, stop: false, total: evs.length, rows: [], message: "" };
   render();
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -945,8 +1003,11 @@ document.addEventListener("click", e => {
     try {
       if (k) localStorage.setItem("pa.llm.key", k);
       if (m && m !== LLM.DEFAULT_MODEL) localStorage.setItem("pa.llm.model", m); else localStorage.removeItem("pa.llm.model");
+      localStorage.setItem("pa.llm.auto", $("#llmAuto").checked ? "1" : "0");
+      const mx = parseInt($("#llmMax").value, 10);
+      if (!Number.isFinite(mx) || mx === LLM.SHEET.maxCells) localStorage.removeItem("pa.llm.maxCells"); else localStorage.setItem("pa.llm.maxCells", String(Math.min(64, Math.max(4, mx))));
     } catch (x) { return toast("保存できません: " + x.message, 6000); }
-    toast("保存しました"); render();
+    toast("保存しました"); render(); llmAutoSoon();
   } else if (a === "forget") {
     try { localStorage.removeItem("pa.llm.key"); } catch {}
     llmResults.clear(); toast("キーを消しました"); render();

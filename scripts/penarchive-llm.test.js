@@ -47,27 +47,58 @@ test("ask はキーをヘッダーで送り、画像を inline_data に入れる
   assert.equal(body.contents[0].parts[1].inline_data.data, "AAAA");
   assert.ok(body.contents[0].parts[0].text.includes("table of 2"));
   assert.deepEqual(body.generationConfig.responseSchema.required, ["1", "2"]);
+  assert.deepEqual(body.contents[0].parts[1].mediaResolution, { level: "media_resolution_high" });
+  assert.equal(r.resolution, "high");
   const limited = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: "quota" } }) });
   await assert.rejects(LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: limited }), e => e.status === 429);
   await assert.rejects(LLM.ask({ key: "", png: "A", count: 1, fetchImpl: ok }), /キー/);
 });
 
-test("表への分け方: 1 枚 16 件まで、なるべく同じ件数。前後の窓は前を多めに", () => {
-  assert.deepEqual(LLM.chunks(42), [[0, 14], [14, 28], [28, 42]]);
-  assert.deepEqual(LLM.chunks(16), [[0, 16]]);
-  assert.deepEqual(LLM.chunks(3), [[0, 3]]);
-  assert.deepEqual(LLM.windowAround(20, 42), [8, 24]);
-  assert.deepEqual(LLM.windowAround(2, 42), [0, 16]);
-  assert.deepEqual(LLM.windowAround(41, 42), [26, 42]);
-  assert.deepEqual(LLM.windowAround(1, 3), [0, 3]);
+test("表への分け方: 上限まで 1 枚、超えたらなるべく同じ件数。前後の窓は前を多めに", () => {
+  assert.deepEqual(LLM.chunks(42), [[0, 42]]);
+  assert.deepEqual(LLM.chunks(42, 16), [[0, 14], [14, 28], [28, 42]]);
+  assert.deepEqual(LLM.chunks(100), [[0, 50], [50, 100]]);
+  assert.deepEqual(LLM.windowAround(20, 42, 16), [8, 24]);
+  assert.deepEqual(LLM.windowAround(2, 42, 16), [0, 16]);
+  assert.deepEqual(LLM.windowAround(41, 42, 16), [26, 42]);
+  assert.deepEqual(LLM.windowAround(20, 42), [0, 42]);
+});
+
+test("件数が少ないほどマスを大きく描く", () => {
+  assert.equal(LLM.layoutFor(3).cellW, 256);
+  assert.equal(LLM.layoutFor(16).cellW, 256);
+  assert.equal(LLM.layoutFor(17).cellW, 192);
+  assert.equal(LLM.layoutFor(42).cols, 6);
+  assert.deepEqual(LLM.sheetSize(64), { cols: 8, rows: 8, width: 1024, height: 640 });
+  assert.deepEqual(LLM.sheetSize(3), { cols: 3, rows: 1, width: 768, height: 152 });
 });
 
 test("表の中では全マス同じ縮尺。はみ出すときだけ縮め、小さな点は小さいまま", () => {
   const dot = [[{ x: 0, y: 0 }, { x: 0.2, y: 0.1 }]], digit = [[{ x: 0, y: 0 }, { x: 3, y: 6 }]], wide = [[{ x: 0, y: 0 }, { x: 40, y: 2 }]];
-  assert.equal(LLM.sheetScale([dot, digit]), LLM.SHEET.unit);
-  assert.ok(LLM.sheetScale([dot, wide]) < LLM.SHEET.unit);
-  const k = LLM.sheetScale([dot, digit]);
-  const d = LLM.placeCell(dot, k)[0];
+  assert.equal(LLM.sheetScale([dot, digit], LLM.SHEET), LLM.SHEET.unit);
+  assert.ok(LLM.sheetScale([dot, wide], LLM.SHEET) < LLM.SHEET.unit);
+  const k = LLM.sheetScale([dot, digit], LLM.SHEET);
+  const d = LLM.placeCell(dot, k, LLM.SHEET)[0];
   assert.ok(Math.abs(d[1][0] - d[0][0] - 0.2 * k) < 1e-9);
-  for (const [x, y] of LLM.placeCell(wide, LLM.sheetScale([wide]))[0]) { assert.ok(x >= LLM.SHEET.pad - 1e-9 && x <= LLM.SHEET.cellW - LLM.SHEET.pad + 1e-9); assert.ok(y >= 0 && y <= LLM.SHEET.cellH); }
+  for (const [x, y] of LLM.placeCell(wide, LLM.sheetScale([wide], LLM.SHEET), LLM.SHEET)[0]) { assert.ok(x >= LLM.SHEET.pad - 1e-9 && x <= LLM.SHEET.cellW - LLM.SHEET.pad + 1e-9); assert.ok(y >= 0 && y <= LLM.SHEET.cellH); }
+});
+
+test("解像度の指定を受け付けないモデルでは、指定を外して 1 回だけ聞き直す", async () => {
+  const bodies = [];
+  const f = async (url, opts) => {
+    const b = JSON.parse(opts.body); bodies.push(b);
+    if (b.contents[0].parts[1].mediaResolution) return { ok: false, status: 400, json: async () => ({ error: { message: "Invalid JSON payload: Unknown name \"mediaResolution\"" } }) };
+    return { ok: true, status: 200, json: async () => answer({ "1": "Γ2" }) };
+  };
+  const r = await LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: f });
+  assert.equal(bodies.length, 2);
+  assert.equal(r[0].read, "Γ2");
+  assert.equal(r.resolution, "");
+});
+
+test("読む宣言を、前後の宣言を含む表の範囲にまとめる（1 枚に入るものは 1 回）", () => {
+  assert.deepEqual(LLM.windowsFor([3, 5, 20, 40], 42, 16), [[0, 16], [8, 24], [26, 42]]);
+  assert.deepEqual(LLM.windowsFor([41, 40], 42, 16), [[26, 42]]);
+  assert.deepEqual(LLM.windowsFor([3, 40], 42), [[0, 42]]);
+  assert.deepEqual(LLM.windowsFor([], 42), []);
 });
