@@ -116,3 +116,17 @@ test("宣言のないまま紙のコードが変わったら要確認に出し�
   const r2 = organize(S, [...base, { before: S[back].id, write: "2" }]);
   assert.ok(!r2.notes.flatMap(n => n.manifest.pending).some(x => x.kind === "paperChange"));
 });
+
+test("選んだページを、別のノートのページに重ねる（訂正 pageOf + into）", () => {
+  const { S, body, pause } = strokes();
+  const a = S.length; body(15, 4); pause(60000);
+  const b = S.length; body(30, 5); pause(60000);
+  const c = S.length; body(50, 3);
+  const base = [{ before: S[a].id, write: "Δ01" }, { before: S[b].id, write: "Σ01" }, { before: S[c].id, split: true }];
+  const pagesBy = r => Object.fromEntries(r.notes.filter(n => n.manifest.symbol).map(n => [n.manifest.symbol, n.manifest.pages.map(p => p.strokes.length)]));
+  assert.deepEqual(pagesBy(organize(S, base)), { Δ: [4], Σ: [5, 3] });
+  // Σ の 2 枚目（追記の宣言を書き忘れた分）を、Δ の 1 枚目に重ねる
+  const r = organize(S, [...base, { pageOf: S[c].id, into: S[a].id }]);
+  assert.deepEqual(pagesBy(r), { Δ: [7], Σ: [5] });
+  assert.deepEqual(r.corrections?.invalid ?? [], []);
+});
