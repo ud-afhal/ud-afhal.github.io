@@ -354,10 +354,10 @@ async function loadStrokes() {
   const raws = [...L.files.entries()].filter(([p]) => /^raw\/[^/]+\.json$/.test(p)).sort((a, b) => a[0].localeCompare(b[0]));
   const out = new Map(); let done = 0;
   const list = new Array(raws.length);
-  L.raws = []; L.rawOf = new Map();
+  L.raws = []; L.rawOf = new Map(); L.rawName = new WeakMap();
   await Promise.all(raws.map(async ([p, f], i) => {
     const r = await blobJSON(f.sha, p);
-    list[i] = r;
+    list[i] = r; L.rawName.set(r, p.slice(4, -5));
     const ids = (r.strokes || []).map(s => s.id).sort();
     for (const s of r.strokes || []) { out.set(s.id, s); L.rawOf.set(s.id, p.slice(4, -5)); }
     L.raws.push({ path: f.path, id: p.slice(4, -5), source: r.source, importedAt: r.importedAt, ids });
@@ -396,8 +396,16 @@ function pageUnconfirmed(p) {
 }
 const UNCONFIRMED_MSG = "このページの取り込みは、宣言の確認待ちです（宣言が確定してから、分ける・重ねるなどをしてください）";
 const effectiveSettings = () => staged.settings ? { ...(L.settings || {}), ...staged.settings } : L.settings;
-const organizeWith = (corrItems, pins, settings, templates) => E.organize({
-  raws: L.rawList, corrections: { ...L.corr, items: corrItems }, pins, settings, templates, recognitionCache: recCache,
+/** 宣言が確定した取り込みだけ（表示・要確認・manifest に使う）。印のないライブラリではすべて。
+ *  names: 生データ → 取り込みの名前（読み込んだ分は L.rawName。取り込んだばかりの分は呼ぶ側が足す） */
+function confirmedRawList(list, corrItems, extraNames = null) {
+  const ok = confirmState(corrItems);
+  if (!ok) return list;
+  return list.filter(r => { const n = L.rawName.get(r) ?? extraNames?.get(r); return n != null && ok(n); });
+}
+// 編成。表示・要確認・manifest には、宣言が確定した取り込みだけを使う（all: true なら全部。宣言の筆跡の書き出し commands/ 用）
+const organizeWith = (corrItems, pins, settings, templates, all = false) => E.organize({
+  raws: all ? L.rawList : confirmedRawList(L.rawList, corrItems), corrections: { ...L.corr, items: corrItems }, pins, settings, templates, recognitionCache: recCache,
 });
 // 送付済み・書き出しを、前から順に pins.json に当てる（それぞれ、その前の編成のページを固定する）
 function applyOps(corrItems, pins0, settings, templates) {
@@ -577,7 +585,7 @@ async function exportCommands() {
   if (stagedCount()) return toast("未保存の変更を先に保存してください");
   for (let attempt = 0; attempt < 3; attempt++) {
     await loadAll(true);
-    const res = organizeWith(L.corr.items, L.pins, L.settings, L.templates);
+    const res = organizeWith(L.corr.items, L.pins, L.settings, L.templates, true);
     const files = await commandFileChanges(res, L.corr.items);
     const corrText = E.appleJSON(L.corr);
     if (await corrNeedsRewrite(corrText)) files.push([L.files.get("corrections.json").path, corrText]);
@@ -610,7 +618,7 @@ async function save() {
       const settings = setDiff ? { ...(L.settings || {}), ...setDiff } : L.settings;
       // 正解の分かった宣言の筆跡を数字の見本に加える（アプリの addCorrections と同じ。訂正を当てる前の編成から）
       let templates = L.templates, learned = 0;
-      const before = organizeWith(L.corr.items, L.pins, settings, L.templates);
+      const before = organizeWith(L.corr.items, L.pins, settings, L.templates, true);
       const lr = E.learnDigits([...E.pastCheckCorrections(L.corr, L.templates), ...fresh], before.notes.map(n => n.manifest), before.items, L.templates, before.format);
       if (lr.added) { templates = { ...(L.templates || { version: 1 }), templates: lr.templates }; learned = lr.added; }
       const allItems = items.concat(fresh);
@@ -641,7 +649,7 @@ async function save() {
         put(`reports/${rep.id}.json`, E.appleJSON(rep.json));
       }
       // 宣言の筆跡（commands/）も、読みや訂正が変わったものを一緒に書く（ほかに変更がないときは書かない）
-      if (files.length) for (const f of await commandFileChanges(res, allItems)) files.push(f);
+      if (files.length) for (const f of await commandFileChanges(organizeWith(allItems, pins, settings, templates, true), allItems)) files.push(f);
       if (!files.length) { clearStaged(); toast("変更はありませんでした"); await loadAll(); render(); return; }
       const parts = [];
       if (canon(allItems) !== canon(L.corr.items)) parts.push(`訂正 ${add.length + delKeys.length + edits.length} 件`);
@@ -706,6 +714,8 @@ function symTag(b) { return b?.kind === "lettered" && b.symbol ? `<span class="s
 function renderTree() {
   const pend = n => (n.pending || []).length;
   let h = statusBar();
+  const waiting = unconfirmedRaws().length;
+  if (waiting) h += `<div class="mute" style="font-size:12px;margin:4px 0 8px">宣言の確認待ちの取り込み ${waiting} 件（まだ表示していません） <button class="link" data-tab="pending">要確認へ</button></div>`;
   for (const b of L.binders) {
     if (!b.notes.some(vis)) continue;
     h += `<div class="binder"><span>${symTag(b)}${b.title === b.symbol && symTag(b) ? "" : esc(b.title)}</span>${b.kind === "lettered" ? `<button class="link more-btn" data-binder-menu="${esc(b.id)}" title="バインダの操作">⋯</button>` : ""}</div>`;
@@ -871,7 +881,7 @@ function viewPending() {
   const all = allPending(), held = all.filter(heldPage), items = all.filter(q => !heldPage(q));
   const waiting = unconfirmedRaws();
   let head = "";
-  if (waiting.length) head = `<p class="mute">宣言の確認待ちの取り込み: ${waiting.map(r => `<code>${esc(r)}</code> <button class="link" data-confirm-raw="${esc(r)}" title="宣言を確定済みにして、この取り込みのページの要確認を出します">確定済みにする</button>`).join("、")}${held.length ? `<br>宣言以外の要確認 ${held.length} 件は、宣言が確定してから出します。` : ""}</p>`;
+  if (waiting.length) head = `<p class="mute">宣言が確定するまで、次の取り込みはノートにも要確認にも出しません: ${waiting.map(r => `<code>${esc(r)}</code> <button class="link" data-confirm-raw="${esc(r)}" title="宣言を確定済みにして、この取り込みのページの要確認を出します">確定済みにする</button>`).join("、")}${held.length ? `<br>宣言以外の要確認 ${held.length} 件は、宣言が確定してから出します。` : ""}</p>`;
   if (!items.length) return `<h2>要確認</h2>${head}<p class="mute">ありません</p>`;
   let h = `<h2>要確認</h2>${head}`;
   h += `<table><tr><th></th><th>ノート</th><th>内容</th><th></th></tr>`;
@@ -1859,7 +1869,7 @@ $("#go").onclick = () => {
     return location.reload();
   } localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t); $("#loginErr").textContent = ""; start(); };
 // ペンから取り込む（penarchive-pen.js。Web Bluetooth のあるブラウザだけ。失敗してもほかの機能には響かない）
-try { window.PenArchivePen?.install({ commandFileChanges, L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
+try { window.PenArchivePen?.install({ commandFileChanges, confirmedRawList, L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
 start();
 </script>
 <script src="token-reveal.js"></script><!-- 一時的: トークン表示（移行用）。消すときはこの行と token-reveal.js -->

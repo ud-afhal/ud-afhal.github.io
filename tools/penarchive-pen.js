@@ -799,7 +799,11 @@ async function savePending(direct = null) {
     let summary = "";
     // 編成し直して manifest とレポートを書く。失敗しても生データだけは保存する（編成は次の保存で直る）
     try {
-      const res = E.organize({ raws: [...(L.rawList || []), r.batch], corrections: L.corr, pins: L.pins, settings: L.settings, templates: L.templates, recognitionCache: host.recCache });
+      // manifest には宣言が確定した取り込みだけを使う（新しい取り込みは、宣言が確定するまで出さない）。宣言の筆跡（commands/）は全部から
+      const allRaws = [...(L.rawList || []), r.batch];
+      const shown = host.confirmedRawList ? host.confirmedRawList(allRaws, L.corr?.items || [], new Map([[r.batch, r.name]])) : allRaws;
+      const org = raws => E.organize({ raws, corrections: L.corr, pins: L.pins, settings: L.settings, templates: L.templates, recognitionCache: host.recCache });
+      const res = org(shown), resAll = shown.length === allRaws.length ? res : org(allRaws);
       const keep = new Set();
       for (const { path, manifest } of res.notes) {
         const p = nfc(path + "/manifest.json"); keep.add(p);
@@ -812,7 +816,7 @@ async function savePending(direct = null) {
       const json = { ...rep.json, id: r.name, replayedFrom: r.batch.strokes[0].id };
       files.push([`reports/${r.name}.json`, E.appleJSON(json)]);
       // 宣言の筆跡（commands/<取り込み>.json。暗号化したライブラリでも平文）。新しい取り込みの分と、読みの変わった前の分
-      if (host.commandFileChanges) for (const f of await host.commandFileChanges(res, L.corr?.items || [], { name: r.name, strokes: r.batch.strokes })) files.push(f);
+      if (host.commandFileChanges) for (const f of await host.commandFileChanges(resAll, L.corr?.items || [], { name: r.name, strokes: r.batch.strokes })) files.push(f);
       summary = `, 新しいシート ${json.newPages}, 宣言 ${json.events.length}`;
     } catch (e) { r.message = "編成し直せなかったので、生データだけ保存しました（次の保存で整理し直されます）: " + e.message; }
     const message = `取り込み ${r.name}: Stroke ${r.added}${summary}（ブラウザ・ペン）`;
@@ -1029,7 +1033,8 @@ async function calSave() {
       const files = [[L.files.get(nfc("config/digit-templates.json"))?.path || "config/digit-templates.json", E.appleJSON(templates)]];
       let summary = "";
       try {
-        const res = E.organize({ raws: L.rawList || [], corrections: L.corr, pins: L.pins, settings: L.settings, templates, recognitionCache: host.recCache });
+        const raws = host.confirmedRawList ? host.confirmedRawList(L.rawList || [], L.corr?.items || []) : (L.rawList || []);
+        const res = E.organize({ raws, corrections: L.corr, pins: L.pins, settings: L.settings, templates, recognitionCache: host.recCache });
         const keep = new Set(); let changed = 0;
         for (const { path, manifest } of res.notes) {
           const p = nfc(path + "/manifest.json"); keep.add(p);
