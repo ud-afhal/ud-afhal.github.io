@@ -2068,6 +2068,40 @@ function reportStamp(now, tz) {
 const canonJSON = v => JSON.stringify(v, (k, x) => (typeof x === "number" ? +x.toPrecision(12)
   : x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().filter(y => x[y] != null).map(y => [y, x[y]])) : x));
 
+// ---------- 宣言の筆跡の書き出し（commands/<取り込み>.json） ----------
+// 暗号化したライブラリでも、宣言の欄の筆跡だけは平文で置く（暗号を解かずに、宣言の読みの精度や不具合を調べられるように）。
+// 取り込み（raw/<名前>.json）1 つにつき 1 ファイル。宣言の最初の画が入っている取り込みに置く。
+// 中身は、宣言ごとの画の点・時刻・向き、エンジンの読み、訂正の結果（今の読みと、その宣言を指す訂正の項目）。
+// 本文の筆跡・ノートの名前・訂正のメモは入れない。同じ入力からは同じ中身になる（変わったものだけ書く）。
+const COMMANDS_FORMAT = "penarchive-commands";
+const COMMAND_FIELDS = ["command", "read", "ok", "before", "time", "write", "split", "join", "pageOf", "orientation", "number"];
+const COMMAND_EVENT_FIELDS = ["kind", "rotation", "recognized", "confidence", "read", "source", "flags", "alternatives", "cancels"];
+/**
+ * notes: 編成した manifest の配列。strokes: 画の ID → 生データの画。rawOf: 画の ID → 取り込みの名前。corrections: 訂正の項目。
+ * 返り値: [{ name, path, json }]（name は取り込みの名前、json は書き出す文字列）
+ */
+function commandFiles({ notes, strokes, rawOf, corrections = [], format = A4_LANDSCAPE }) {
+  const events = new Map();
+  for (const m of notes) for (const e of m.events || []) if (e.source !== "virtual" && e.strokes?.length && !events.has(e.key)) events.set(e.key, e);
+  const byRaw = new Map();
+  for (const e of [...events.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))) {
+    const name = rawOf.get(e.strokes[0]);
+    if (name == null) continue;
+    const refs = corrections.filter(c => c && typeof c === "object" && Object.values(c).some(v => v === e.key || (typeof v === "string" && v.includes(e.key))))
+      .map(c => Object.fromEntries(COMMAND_FIELDS.filter(k => c[k] !== undefined).map(k => [k, c[k]])));
+    const out = { key: e.key, time: new Date(+e.key.split("-")[0]).toISOString() };
+    for (const k of COMMAND_EVENT_FIELDS) if (e[k] !== undefined) out[k] = e[k];
+    if (refs.length) out.corrections = refs;
+    out.strokes = e.strokes.map(id => strokes.get(id)).filter(Boolean).map(s => ({ id: s.id, x: s.x, y: s.y, dt: s.dt, f: s.f }));
+    if (!byRaw.has(name)) byRaw.set(name, []);
+    byRaw.get(name).push(out);
+  }
+  return [...byRaw.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, commands]) => ({ name, path: `commands/${name}.json`,
+    // 点の配列が長いので、宣言 1 つを 1 行にする（差分も宣言ごとに見える）
+    json: JSON.stringify({ format: COMMANDS_FORMAT, version: 1, raw: `raw/${name}.json`, signalZone: format.signalZone }).slice(0, -1)
+      + ',"commands":[\n' + commands.map(c => JSON.stringify(c)).join(",\n") + "\n]}\n" }));
+}
+
 function buildReport(previousNotes, result, now, warnings = []) {
   const prevPages = new Map(), prevEvents = new Map();
   for (const nb of previousNotes) { for (const p of nb.pages || []) prevPages.set(p.id, p); for (const e of nb.events || []) prevEvents.set(e.key, canonJSON(e)); }
@@ -2148,7 +2182,7 @@ function compareNotes(currentList, result) {
   return diffs;
 }
 
-const api = { segmentIndices, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, learnDigits, pastCheckCorrections, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, DigitRecognizer, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
+const api = { commandFiles, COMMANDS_FORMAT, segmentIndices, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, learnDigits, pastCheckCorrections, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, DigitRecognizer, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenEngine = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
