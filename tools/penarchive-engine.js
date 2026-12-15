@@ -870,10 +870,13 @@ class Engine {
     const segment = this.forward(currentIsDrawing, 300);
     let rotation = st.lastOrientation;
     if (segment.length >= 3) { const e = OrientationEvidence.estimate(segment); if (e) rotation = e[0]; }
+    // 宣言そのものの書き順で向きが決まるときは、それを使う（後の本文の動きより確か。図のページや逆さまの紙でも外れにくい）
+    const own = Engine.declarationDirection(items);
+    if (own != null) rotation = own;
     const readItems = Engine.lastDeclaration(items, rotation, ctx.format);
     let reading = this.recognize(readItems, rotation);
     let fallbackFrom = null;
-    if (reading.text == null && !reading.isBar && !reading.cancelled && rotation !== st.lastOrientation) {
+    if (own == null && reading.text == null && !reading.isBar && !reading.cancelled && rotation !== st.lastOrientation) {
       const alt = this.recognize(Engine.lastDeclaration(items, st.lastOrientation, ctx.format), st.lastOrientation);
       if (alt.text != null) { fallbackFrom = rotation; rotation = st.lastOrientation; reading = alt; }
     }
@@ -926,6 +929,21 @@ class Engine {
     if (reading.struck > 0 || reading.cancelled) out.push(...this.plainReadings(readItems, rotation));
     if (readItems.length < items.length && (reading.struck > 0 || reading.cancelled)) out.push(...this.plainReadings(items, rotation));
     return [...new Set(out)].filter(t => t !== reading.text);
+  }
+
+  /** 宣言の書き順から決めた向き（記号と数字は書き手から見て左から右へ書くので、最初の画から最後の画へ進む向きが書き手の右）。
+   *  最後に書いた回（5 秒以上の空きで区切る）だけを見る。画が 1 本だけ・進む向きがはっきりしないとき（チェック・1 文字の数字など）は null */
+  static declarationDirection(items) {
+    let s = 0;
+    for (let i = 1; i < items.length; i++) if (items[i].start - items[i - 1].end >= 5000) s = i;
+    const it = items.slice(s);
+    if (it.length < 2) return null;
+    const a = it[0].centroid, b = it[it.length - 1].centroid;
+    const dx = b.x - a.x, dy = b.y - a.y, ax = Math.abs(dx), ay = Math.abs(dy);
+    const box = new Box(); it.forEach(x => box.addBox(x.box));
+    const along = Math.max(ax, ay), extent = ax >= ay ? box.width : box.height;
+    if (!(along >= 2 && along >= 1.5 * Math.min(ax, ay) && along >= 0.35 * extent)) return null;
+    return ax >= ay ? (dx > 0 ? 0 : 180) : (dy > 0 ? 90 : 270);
   }
 
   /** 1 つのコマンド入力の中で、新しい宣言が始まった位置から後の画 */
