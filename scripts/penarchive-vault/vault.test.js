@@ -168,10 +168,10 @@ test("移行の計画と木（実行はしない）", async () => {
   const { file, session } = await make();
   const plan = V.planMigration([
     { path: "vault.json" }, { path: "README.md" }, { path: ".gitattributes" }, { path: ".github/workflows/x.yml" },
-    { path: "raw/20261209-001.json" }, { path: "corrections.json", isEnvelope: true }, { path: "documents/a/original.pdf" },
+    { path: "raw/20261209-001.json" }, { path: "settings.json", isEnvelope: true }, { path: "documents/a/original.pdf" },
   ]);
   assert.deepEqual(plan.encrypt, ["raw/20261209-001.json", "documents/a/original.pdf"]);
-  assert.deepEqual(plan.done, ["corrections.json"]);
+  assert.deepEqual(plan.done, ["settings.json"]);
   assert.deepEqual(plan.keep, ["vault.json", "README.md", ".gitattributes", ".github/workflows/x.yml"]);
   const src = { "raw/20261209-001.json": synthRaw, "documents/a/original.pdf": new Uint8Array([7, 7]) };
   const tree = await V.buildMigrationTree({ file, session }, plan, async p => src[p]);
@@ -189,7 +189,7 @@ const callOf = gh => async (method, p, body) => {
   return JSON.parse(JSON.stringify(out));
 };
 const oldFiles = {
-  "raw/20261209-001.json": synthRaw, "corrections.json": "{\"items\":[]}", "Σ/Σ 1/manifest.json": "{\"title\":\"講演メモ\"}",
+  "raw/20261209-001.json": synthRaw, "settings.json": "{\"items\":[]}", "Σ/Σ 1/manifest.json": "{\"title\":\"講演メモ\"}",
   "documents/d1/original.pdf": new Uint8Array([37, 80, 68, 70, 0, 255]), "README.md": "# library\n", ".gitignore": "/cache/\n",
 };
 const filesOf = o => Object.entries(o).map(([path, v]) => ({ path, read: async () => v }));
@@ -211,7 +211,7 @@ for (const [label, seed] of [["空のリポジトリ", null], ["README だけの
       const back = await V.open(s, p, b.toString());
       assert.deepEqual(typeof v === "string" ? back : [...back], typeof v === "string" ? v : [...v]);
     }
-    assert.equal(await V.open(await V.unlock(vf, r.recoveryCode), "corrections.json", out.get("corrections.json").toString()), "{\"items\":[]}");
+    assert.equal(await V.open(await V.unlock(vf, r.recoveryCode), "settings.json", out.get("settings.json").toString()), "{\"items\":[]}");
     assert.equal(gh.head().message, V.NEUTRAL_MESSAGE);
     assert.equal(r.encrypted, 4);
     // 履歴にも平文を残さない（空のリポジトリでは最初のコミットは vault.json だけ）
@@ -250,4 +250,21 @@ test("宣言の筆跡の書き出し（commands/*.json）だけは平文で書�
   assert.ok(V.isEnvelopeText(deep.tree[0].content));
   await assert.rejects(V.readText(strict, "raw/x.json", cmd), e => e.code === "plaintext");
   assert.deepEqual(V.planMigration([{ path: "commands/20261209-001.json", isEnvelope: false }]).keep, ["commands/20261209-001.json"]);
+});
+
+test("corrections.json は平文で書き、平文で読む（形の違う中身は平文では通さない）", async () => {
+  const { file, session } = await make();
+  const strict = { file: { ...file, requireEncrypted: true }, session };
+  const corr = JSON.stringify({ version: 1, items: [{ command: "1765238400000-0", read: "Σ3", memo: "メモ" }] });
+  const out = JSON.parse((await V.guardWrite(strict, TREES, { method: "POST", body: JSON.stringify({ tree: [{ path: "corrections.json", mode: "100644", type: "blob", content: corr }] }) })).body);
+  assert.equal(out.tree[0].content, corr);
+  assert.equal(await V.readText(strict, "corrections.json", corr), corr);
+  // 前に暗号文で置いたものも読める
+  const env = await V.seal(session, "corrections.json", corr);
+  assert.equal(await V.readText(strict, "corrections.json", env), corr);
+  await assert.rejects(V.guardWrite(strict, TREES, { method: "POST", body: JSON.stringify({ tree: [{ path: "corrections.json", mode: "100644", type: "blob", content: synthRaw }] }) }), e => e.code === "plaintext");
+  // 別の場所の corrections.json は今までどおり暗号化する
+  const sub = JSON.parse((await V.guardWrite(strict, TREES, { method: "POST", body: JSON.stringify({ tree: [{ path: "x/corrections.json", mode: "100644", type: "blob", content: corr }] }) })).body);
+  assert.ok(V.isEnvelopeText(sub.tree[0].content));
+  assert.ok(V.planMigration([{ path: "corrections.json", isEnvelope: true }]).keep.includes("corrections.json"));
 });

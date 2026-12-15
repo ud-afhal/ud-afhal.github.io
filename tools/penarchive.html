@@ -542,21 +542,28 @@ async function commandFileChanges(res, corrItems, batch = null) {
   }
   return out;
 }
-/** 過去の取り込みの分も含めて、宣言の筆跡を書き出す（設定のボタン）。変わったものだけを 1 つのコミットで */
+/** 置いてある corrections.json が、この中身の平文と違うか（暗号文で置いてあれば違う。平文へ移すのに使う） */
+async function corrNeedsRewrite(text) {
+  const f = L.files.get("corrections.json");
+  return !!(f && vault?.file && f.sha !== await gitBlobSha(text));
+}
+/** 過去の取り込みの分も含めて、宣言の筆跡を書き出す（設定のボタン）。暗号文で置いてある corrections.json も平文に移す。変わったものだけを 1 つのコミットで */
 async function exportCommands() {
   if (stagedCount()) return toast("未保存の変更を先に保存してください");
   for (let attempt = 0; attempt < 3; attempt++) {
     await loadAll(true);
     const res = organizeWith(L.corr.items, L.pins, L.settings, L.templates);
     const files = await commandFileChanges(res, L.corr.items);
-    if (!files.length) { await loadAll(); render(); return toast("宣言の筆跡は書き出し済みです"); }
+    const corrText = E.appleJSON(L.corr);
+    if (await corrNeedsRewrite(corrText)) files.push([L.files.get("corrections.json").path, corrText]);
+    if (!files.length) { await loadAll(); render(); return toast("宣言の筆跡と訂正は書き出し済みです"); }
     const tree = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree,
       tree: files.map(([path, content]) => ({ path, mode: "100644", type: "blob", content })) }) });
-    const commit = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message: `宣言の筆跡を書き出し（${files.length} ファイル、ブラウザ）`, tree: tree.sha, parents: [L.head.sha] }) });
+    const commit = await api(repoPath(`/git/commits`), { method: "POST", body: JSON.stringify({ message: `宣言の筆跡・訂正を平文で書き出し（${files.length} ファイル、ブラウザ）`, tree: tree.sha, parents: [L.head.sha] }) });
     try { await api(repoPath(`/git/refs/heads/${BRANCH}`), { method: "PATCH", body: JSON.stringify({ sha: commit.sha, force: false }) }); }
     catch (e) { if ((e.status === 422 || e.status === 409) && attempt < 2) continue; throw e; }
     await loadAll(); render();
-    return toast(`宣言の筆跡を ${files.length} ファイルに書き出しました`, 5000);
+    return toast(`宣言の筆跡・訂正を ${files.length} ファイルに書き出しました`, 5000);
   }
 }
 
@@ -589,7 +596,9 @@ async function save() {
 
       const files = [];   // [パス, 中身（null は削除）]
       const put = (p, text) => files.push([L.files.get(nfc(p))?.path || p, text]);
-      if (canon(allItems) !== canon(L.corr.items)) put("corrections.json", E.appleJSON({ ...L.corr, items: allItems }));
+      // corrections.json は平文で置く（暗号化したライブラリでも。前に暗号文で置いたものは、ここで平文に置き換わる）
+      const corrText = E.appleJSON({ ...L.corr, items: allItems });
+      if (canon(allItems) !== canon(L.corr.items) || await corrNeedsRewrite(corrText)) put("corrections.json", corrText);
       if (pins !== L.pins) put("pins.json", E.appleJSON(pins));
       if (setDiff && canon(settings) !== canon(L.settings)) put("settings.json", E.appleJSON(settings));
       if (learned) put("config/digit-templates.json", E.appleJSON(templates));
@@ -1208,9 +1217,9 @@ function viewSettings() {
 function viewCommands() {
   const have = [...L.files.keys()].filter(p => /^commands\/[^/]+\.json$/.test(p)).length, raws = L.raws.length;
   let h = `<h2 style="margin-top:24px">宣言の筆跡の書き出し <span class="mute" style="font-size:13px;font-weight:400">commands/</span></h2>`;
-  h += `<p class="mute">宣言の欄の筆跡（点・時刻・向き）と、その読み・訂正を、取り込みごとに commands/ に書き出します。暗号化したライブラリでも、このファイルだけは平文で置きます（暗号を解かずに、読みの精度や不具合を調べられるように）。本文の筆跡・ノートの名前・訂正のメモは入りません。取り込みと保存のたびに、変わった分を一緒に書きます。</p>`;
+  h += `<p class="mute">宣言の欄の筆跡（点・時刻・向き）と、その読み・訂正を、取り込みごとに commands/ に書き出します。暗号化したライブラリでも、このファイルと訂正（corrections.json）は平文で置きます（暗号を解かずに、読みの精度や不具合を調べ、訂正を直せるように）。commands/ には本文の筆跡・ノートの名前・訂正のメモは入りません。取り込みと保存のたびに、変わった分を一緒に書きます。暗号文で置いてある corrections.json は、次の保存か下のボタンで平文に移ります。</p>`;
   h += `<p>今あるファイル ${have} 件（取り込み ${raws} 件。宣言のない取り込みにはファイルを作りません）</p>`;
-  return h + `<div class="bar"><button data-cmd-export>過去の取り込みの分も書き出す</button></div>`;
+  return h + `<div class="bar"><button data-cmd-export>過去の取り込みの分も書き出す（訂正も平文に移す）</button></div>`;
 }
 // 暗号化（試験的）。localStorage の pa.vaultExperimental が "1" のときか、ライブラリに vault.json があるときだけ出す
 let vaultShown = null;   // 作ったばかりの回復コード（この画面に一度だけ出す。保存しない）

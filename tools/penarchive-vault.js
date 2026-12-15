@@ -24,14 +24,20 @@ const MAX_ITERATIONS = 10000000;
 const MIN_PASSPHRASE = 12;
 const NEUTRAL_MESSAGE = "PenArchive: 更新（暗号化したライブラリ）";
 const ENVELOPE_PREFIX = `{"${ENVELOPE_KEY}":`;
-// 暗号化したライブラリでも平文で置くもの: 宣言の欄の筆跡の書き出し（commands/<取り込み>.json。DESIGN.md「漏れる情報」）。
-// 暗号を解かずに、宣言の読みの精度や不具合を調べられるようにするため。書くときは中身の形（format）も確かめる
+// 暗号化したライブラリでも平文で置くもの（DESIGN.md「漏れる情報」）。暗号を解かずに、宣言の読みの精度や不具合を調べ、訂正を直せるようにするため。
+// - 宣言の欄の筆跡の書き出し commands/<取り込み>.json
+// - 訂正 corrections.json（ページの扱い・題名・メモも含めて丸ごと）
+// 書くときは中身の形も確かめる（ほかのファイルを取り違えて平文で書かないように）
 const COMMANDS_FORMAT = "penarchive-commands";
-const plainPath = p => /^commands\/[^/]+\.json$/.test(nfc(p));
+const CORRECTIONS_FILE = "corrections.json";
+const plainPath = p => { const q = nfc(p); return q === CORRECTIONS_FILE || /^commands\/[^/]+\.json$/.test(q); };
 function checkPlainContent(path, text) {
   let o = null;
   try { o = JSON.parse(text); } catch {}
-  if (!o || o.format !== COMMANDS_FORMAT || !Array.isArray(o.commands)) throw new VaultError("plaintext", `${path} は宣言の筆跡の書き出しの形ではないので、平文では書きません`);
+  const ok = nfc(path) === CORRECTIONS_FILE
+    ? !!o && typeof o === "object" && !Array.isArray(o) && Array.isArray(o.items)
+    : !!o && o.format === COMMANDS_FORMAT && Array.isArray(o.commands);
+  if (!ok) throw new VaultError("plaintext", `${path} は平文で置く形（${nfc(path) === CORRECTIONS_FILE ? "訂正" : "宣言の筆跡の書き出し"}）ではないので、平文では書きません`);
 }
 
 const te = new TextEncoder();
@@ -334,7 +340,7 @@ async function guardWrite(vault, apiPath, opts = {}) {
 }
 
 // ---------- 移行（計画だけ。実行はページからはまだしない） ----------
-// 暗号化しないで残すもの: vault.json、ドットで始まるもの（.gitattributes・.github/ など）、直下の README.md、宣言の筆跡（commands/）
+// 暗号化しないで残すもの: vault.json、ドットで始まるもの（.gitattributes・.github/ など）、直下の README.md、宣言の筆跡（commands/）、訂正（corrections.json）
 const keepPlain = p => { const q = nfc(p); return q === VAULT_FILE || plainPath(q) || q === "README.md" || q.split("/").some(s => s.startsWith(".")); };
 /** files: [{ path, isEnvelope }]。暗号化し直すパスと、平文のまま残すパスを分ける */
 function planMigration(files) {
@@ -402,7 +408,7 @@ async function copyEncrypted({ files, call, passphrase, branch = "main", iterati
     onProgress(++done, plan.encrypt.length);
     if (size >= TREE_CHUNK_BYTES) await flush();
   }
-  // 平文のまま移すもの（.gitignore・README.md・commands/）。vault.json は新しいものにする
+  // 平文のまま移すもの（.gitignore・README.md・commands/・corrections.json）。vault.json は新しいものにする
   for (const path of plan.keep) if (nfc(path) !== VAULT_FILE) {
     const v = await byPath.get(path).read();
     if (typeof v === "string" && plainPath(path)) checkPlainContent(path, v);
