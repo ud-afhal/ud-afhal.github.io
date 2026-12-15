@@ -165,6 +165,33 @@ async function main() {
   assert.equal(await page.evaluate(() => L.strokes.size), count2);
   step("この端末に鍵を保存すると、読み直してもパスフレーズを聞かない（鍵は取り出せない CryptoKey、GitHub へは暗号文だけ）");
 
+  // ---- 4c. 訂正（corrections.json）は平文で置く。前に暗号文で置いたものは、ボタンで平文に移る ----
+  await page.evaluate(async () => {
+    const env = await PenVault.seal(vault.session, "corrections.json", E.appleJSON({ version: 1, items: [{ note: "n-x", title: "題名" }] }));
+    const tree = await api(repoPath("/git/trees"), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree, tree: [{ path: "corrections.json", mode: "100644", type: "blob", content: env }] }) });
+    const c = await api(repoPath("/git/commits"), { method: "POST", body: JSON.stringify({ message: "m", tree: tree.sha, parents: [L.head.sha] }) });
+    await api(repoPath("/git/refs/heads/main"), { method: "PATCH", body: JSON.stringify({ sha: c.sha, force: false }) });
+  });
+  assert.ok(gh.files().get("corrections.json").toString().startsWith('{"penarchive-encrypted":1'));
+  await open();
+  assert.deepEqual(await page.evaluate(() => L.corr.items), [{ note: "n-x", title: "題名" }]);
+  await page.evaluate(() => { tab = "settings"; render(); });
+  w = gh.log.length;
+  await page.click("[data-cmd-export]");
+  for (let i = 0; i < 50 && !gh.log.slice(w).some(x => x.kind === "commit"); i++) await page.waitForTimeout(200);
+  const t4 = gh.log.slice(w).find(x => x.kind === "tree").body.tree;
+  assert.deepEqual(JSON.parse(t4.find(e => e.path === "corrections.json").content).items, [{ note: "n-x", title: "題名" }]);
+  assert.ok(!gh.files().get("corrections.json").toString().startsWith('{"penarchive-encrypted"'), "corrections.json が平文に移っていない");
+  // 平文に移ったあとの保存でも平文のまま。ほかのファイルは暗号文
+  await page.evaluate(() => stage({ note: "n-y", title: "二つ目" }));
+  w = gh.log.length;
+  await page.evaluate(() => save());
+  for (let i = 0; i < 50 && !gh.log.slice(w).some(x => x.kind === "commit"); i++) await page.waitForTimeout(200);
+  for (const e of gh.log.slice(w).find(x => x.kind === "tree").body.tree.filter(e => typeof e.content === "string"))
+    assert.equal(e.content.startsWith('{"penarchive-encrypted":1'), !(e.path === "corrections.json" || e.path.startsWith("commands/")), e.path);
+  assert.equal(JSON.parse(gh.files().get("corrections.json").toString()).items.length, 2);
+  step("訂正（corrections.json）は平文で置き、前に暗号文で置いたものはボタンで平文に移る（ほかのファイルは暗号文のまま）");
+
   // vault.json の鍵と違う鍵が置いてあれば使わずに消し、パスフレーズを聞く
   await page.evaluate(() => new Promise(res => { const q = indexedDB.open("penarchive-vault-keys"); q.onsuccess = () => { const st = q.result.transaction("keys", "readwrite").objectStore("keys"); const g = st.get("o/r"); g.onsuccess = () => { st.put({ ...g.result, keyId: "0000000000000000" }, "o/r").onsuccess = res; }; }; }));
   await open();
