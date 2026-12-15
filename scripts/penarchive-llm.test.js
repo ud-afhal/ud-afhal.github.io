@@ -141,3 +141,16 @@ test("キーの誤り（400・403）は聞き直さず、予備のモデルに�
   const flaky = async () => { if (k++ === 0) throw new TypeError("Failed to fetch"); return res(200, answer({ "1": "check" })); };
   assert.equal((await LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: flaky, sleep: async () => {} }))[0].read, "check");
 });
+
+test("答えが返ってこないときは打ち切り、通信の失敗として聞き直す", async () => {
+  let k = 0;
+  const hang = async (url, opts) => {
+    if (k++ === 0) return new Promise((_, rej) => opts.signal.addEventListener("abort", () => rej(new TypeError("Load failed"))));
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => answer({ "1": "Γ3" }) };
+  };
+  const r = await LLM.ask({ key: "K", png: "A", count: 1, fetchImpl: hang, sleep: async () => {}, timeoutMs: 20 });
+  assert.equal(r[0].read, "Γ3");
+  assert.equal(k, 2);
+  const dead = async () => { throw new TypeError("Load failed"); };
+  await assert.rejects(LLM.ask({ key: "K", fallbacks: [], png: "A", count: 1, fetchImpl: dead, sleep: async () => {} }), e => e.status === 0 && /Load failed/.test(e.message) && /不安定/.test(e.message));
+});

@@ -167,6 +167,8 @@ function parseResponse(json, count) {
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
 const RETRY_DELAYS_MS = [2000, 5000, 12000];
 const DEFAULT_FALLBACKS = ["gemini-3.1-flash-lite", "gemini-3.6-flash"];
+// 1 回の問い合わせを待つ上限。混み合うと応答がひどく遅れたり、接続が切れたりする（Safari では「Load failed」）。そのときは通信の失敗として聞き直す
+const TIMEOUT_MS = 90000;
 
 /** 答えの retryDelay（"30s"）か Retry-After を ms で。なければ null */
 function serverDelay(r, json) {
@@ -178,19 +180,29 @@ function serverDelay(r, json) {
 }
 
 /** 1 つのモデルに 1 回聞く（解像度の指定を受け付けないときは、指定を外して聞き直す）。失敗は例外（status つき。通信の失敗は status 0） */
-async function askOnce({ key, model, png, count, previous, resolution, fetchImpl }) {
-  const post = res => fetchImpl(ENDPOINT + encodeURIComponent(model) + ":generateContent", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": key },
-    body: JSON.stringify(requestBody(png, buildPrompt({ count, previous }), count, res)),
-    referrerPolicy: "no-referrer",
-  });
+async function askOnce({ key, model, png, count, previous, resolution, fetchImpl, timeoutMs = TIMEOUT_MS }) {
   const call = async res => {
-    let r;
-    try { r = await post(res); } catch (x) { const e = new Error(`Gemini API に届きません（${x.message}）`); e.status = 0; throw e; }
-    let json = null;
-    try { json = await r.json(); } catch {}
-    return { r, json };
+    const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
+    try {
+      let r;
+      try {
+        r = await fetchImpl(ENDPOINT + encodeURIComponent(model) + ":generateContent", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify(requestBody(png, buildPrompt({ count, previous }), count, res)),
+          referrerPolicy: "no-referrer",
+          ...(ac ? { signal: ac.signal } : {}),
+        });
+      } catch (x) {
+        const timedOut = ac?.signal.aborted;
+        const e = new Error(timedOut ? `Gemini API から ${Math.round(timeoutMs / 1000)} 秒たっても答えがありません` : `Gemini API に届きません（${x.message}）`);
+        e.status = 0; throw e;
+      }
+      let json = null;
+      try { json = await r.json(); } catch {}
+      return { r, json };
+    } finally { if (timer) clearTimeout(timer); }
   };
   let used = resolution, { r, json } = await call(used);
   if (!r.ok && r.status === 400 && used && /resolution/i.test(json?.error?.message || "")) { used = ""; ({ r, json } = await call(used)); }
@@ -207,14 +219,14 @@ async function askOnce({ key, model, png, count, previous, resolution, fetchImpl
 /** 1 枚の表を聞く。混み合いなどは間隔を広げて聞き直し、駄目なら fallbacks のモデルに切り替える。
  *  答えの model に実際に答えたモデル、resolution に実際の解像度の指定を入れる。すべて失敗したら最後の例外（tried に試したモデル） */
 async function ask({ key, model = DEFAULT_MODEL, fallbacks = DEFAULT_FALLBACKS, png, count, previous = null, resolution = DEFAULT_RESOLUTION,
-  fetchImpl = (typeof fetch !== "undefined" ? fetch : null), sleep = ms => new Promise(r => setTimeout(r, ms)), onRetry = null }) {
+  fetchImpl = (typeof fetch !== "undefined" ? fetch : null), sleep = ms => new Promise(r => setTimeout(r, ms)), onRetry = null, timeoutMs = TIMEOUT_MS }) {
   if (!key) throw new Error("API キーがありません");
   const models = [model, ...fallbacks.filter(m => m && m !== model)].filter((m, i, a) => a.indexOf(m) === i);
   let last = null;
   for (const m of models) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const out = await askOnce({ key, model: m, png, count, previous, resolution, fetchImpl });
+        const out = await askOnce({ key, model: m, png, count, previous, resolution, fetchImpl, timeoutMs });
         out.model = m;
         return out;
       } catch (e) {
@@ -232,6 +244,7 @@ async function ask({ key, model = DEFAULT_MODEL, fallbacks = DEFAULT_FALLBACKS, 
   }
   if (last.status === 429) last.message = "無料枠の上限に達しました（予備のモデルでも同じでした。しばらく待つか、明日また試してください）";
   else if (last.status === 503) last.message = "Gemini が混み合っています（予備のモデルでも同じでした）";
+  else if (last.status === 0) last.message += "（予備のモデルでも同じでした。通信が不安定か、Gemini が混み合っています）";
   last.tried = models;
   throw last;
 }
