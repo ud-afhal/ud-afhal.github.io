@@ -99,3 +99,20 @@ test("宣言の筆跡の書き出し: 取り込みごとに、宣言の画・読
   // 同じ入力からは同じ中身
   assert.equal(E.commandFiles({ notes: r.notes.map(n => n.manifest), strokes: strokesMap, rawOf, corrections: items })[0].json, files[0].json);
 });
+
+test("宣言のないまま紙のコードが変わったら要確認に出し、そこで分けると消える", () => {
+  const { S, body, pause } = strokes();
+  body(15, 3); pause(60000);
+  const o = S.length; body(30, 6); pause(10000);
+  const back = S.length; body(70, 4);
+  for (let i = back; i < S.length; i++) S[i].page = { book: 1, page: 2 };
+  const base = [{ before: S[o].id, write: "01" }];
+  const q = organize(S, base).notes.flatMap(n => n.manifest.pending).filter(x => x.kind === "paperChange");
+  assert.equal(q.length, 1);
+  assert.equal(q[0].anchor, S[back].id);
+  const r = organize(S, [...base, { before: S[back].id, split: true }]);
+  assert.ok(!r.notes.flatMap(n => n.manifest.pending).some(x => x.kind === "paperChange"));
+  // 宣言してから裏に移ったときは出さない
+  const r2 = organize(S, [...base, { before: S[back].id, write: "2" }]);
+  assert.ok(!r2.notes.flatMap(n => n.manifest.pending).some(x => x.kind === "paperChange"));
+});
