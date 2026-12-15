@@ -30,7 +30,7 @@ const {
 } = require("../materials/mystyle.js");
 
 const OUTPUT = path.join(ROOT, "_site");
-const EXCLUDED = new Set(["_site", "node_modules", "scripts", "README.md", "CLAUDE.md", "status.json"]);
+const EXCLUDED = new Set(["_site", "node_modules", "scripts", "README.md", "CLAUDE.md", "AGENTS.md", "status.json"]);
 const DATA_LINE = /^const MATERIALS_AUTO_DATA = .*;$/m;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
