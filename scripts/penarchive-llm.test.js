@@ -154,3 +154,25 @@ test("答えが返ってこないときは打ち切り、通信の失敗とし�
   const dead = async () => { throw new TypeError("Load failed"); };
   await assert.rejects(LLM.ask({ key: "K", fallbacks: [], png: "A", count: 1, fetchImpl: dead, sleep: async () => {} }), e => e.status === 0 && /Load failed/.test(e.message) && /不安定/.test(e.message));
 });
+
+test("向きが違うマス（!）は turned にし、回した表の答えから読みを選ぶ", () => {
+  const r = LLM.parseResponse(answer({ "1": "!", "2": "Δ7" }), 2);
+  assert.deepEqual(r[0], { turned: true });
+  assert.equal(r[1].read, "Δ7");
+  // 2 件 × 3 通り（180・90・270）
+  const t = LLM.parseResponse(answer({ "1": "Σ3", "2": "!", "3": "!", "4": "!", "5": "4?", "6": "!" }), 6);
+  assert.deepEqual(LLM.pickTurns(t, 2), [{ read: "Σ3", sure: true, turn: 180 }, { read: "4", sure: false, turn: 90 }]);
+  const none = LLM.parseResponse(answer({ "1": "!", "2": "!", "3": "!" }), 3);
+  assert.match(LLM.pickTurns(none, 1)[0].error, /向き/);
+  // 自信ありの読みが 2 つの向きで食い違うときは、自信ありにしない
+  const two = LLM.parseResponse(answer({ "1": "Σ3", "2": "!", "3": "Ω3" }), 3);
+  assert.equal(LLM.pickTurns(two, 1)[0].sure, false);
+});
+
+test("向きを確かめる表の説明は、組の数と ! の使い方を書く。ふだんの説明も ! を知らせる", () => {
+  const p = LLM.buildPrompt({ count: 6, turns: 3 });
+  assert.ok(p.includes("groups of 3") && p.includes('"!"') && p.includes('"1" to "6"'));
+  assert.ok(LLM.buildPrompt({ count: 4 }).includes('answer "!"'));
+  assert.equal(LLM.DEFAULT_MODEL, "gemini-3.8-flash");
+  assert.ok(LLM.DEFAULT_FALLBACKS.every(m => /flash-lite/.test(m)));
+});

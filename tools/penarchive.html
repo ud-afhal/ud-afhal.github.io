@@ -859,13 +859,28 @@ function paperEvents() {
   for (const n of L.notes) for (const e of n.events || []) if (e.source !== "virtual" && e.strokes?.length && !m.has(e.key)) m.set(e.key, e);
   return [...m.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
-const llmCell = ev => ev.strokes.map(id => L.res.items.get(id)).filter(Boolean).map(x => x.writerPoints(ev.rotation ?? 0, L.res.format));
+/** 宣言を描く向き。ページの向きを手で直してあればそれを、なければ宣言を読んだときの向きを使う */
+function llmRotation(ev) {
+  for (const n of L.notes) { const p = (n.pages || []).find(x => x.id === ev.page); if (p) return p.orientationBy === "corrected" ? p.orientation : (ev.rotation ?? 0); }
+  return ev.rotation ?? 0;
+}
+const llmCell = (ev, turn = 0) => ev.strokes.map(id => L.res.items.get(id)).filter(Boolean).map(x => x.writerPoints((llmRotation(ev) + turn) % 360, L.res.format));
 const llmPrev = ev => ev && /^([ΓΔΘΛΞΠΣΥΦΨΩ])?\d{1,4}$/.test(ev.read || "") ? ev.read : null;
 /** 時刻順の宣言 evs の [a, b) を 1 枚の表にして聞く。答えはマスごと（No.1 が evs[a]） */
 async function llmAskSheet(evs, a, b) {
-  const png = LLM.renderSheet(evs.slice(a, b).map(llmCell));
-  return LLM.ask({ key: llmConf.key, model: llmConf.model, fallbacks: llmConf.fallbacks, resolution: llmConf.resolution, png, count: b - a, previous: llmPrev(evs[a - 1]),
-    onRetry: ({ model, status, wait }) => toast(`Gemini（${model}）が${status === 429 ? "回数の上限" : status === 0 ? "つながらない" : "混み合っている"}ので、${Math.round(wait / 1000)} 秒後に聞き直します`, Math.min(wait, 8000)) });
+  const common = { key: llmConf.key, model: llmConf.model, fallbacks: llmConf.fallbacks, resolution: llmConf.resolution,
+    onRetry: ({ model, status, wait }) => toast(`Gemini（${model}）が${status === 429 ? "回数の上限" : status === 0 ? "つながらない" : "混み合っている"}ので、${Math.round(wait / 1000)} 秒後に聞き直します`, Math.min(wait, 8000)) };
+  const res = await LLM.ask({ ...common, png: LLM.renderSheet(evs.slice(a, b).map(ev => llmCell(ev))), count: b - a, previous: llmPrev(evs[a - 1]) });
+  // 向きが違う（逆さま・横向き）と答えたマスは、残りの 3 通りに回した表でもう一度聞く（1 枚 64 マスまでなので 21 件ずつ）
+  const turned = res.map((r, j) => (r.turned ? j : -1)).filter(j => j >= 0);
+  const per = Math.floor(LLM.SHEET.maxCells / LLM.TURNS.length);
+  for (let i = 0; i < turned.length; i += per) {
+    const js = turned.slice(i, i + per);
+    const cells = js.flatMap(j => LLM.TURNS.map(t => llmCell(evs[a + j], t)));
+    const r2 = await LLM.ask({ ...common, png: LLM.renderSheet(cells), count: cells.length, turns: LLM.TURNS.length });
+    LLM.pickTurns(r2, js.length).forEach((r, k) => { res[js[k]] = r; });
+  }
+  return res;
 }
 /** その宣言を、前後の宣言といっしょに 1 枚の表にして聞く。表に入った宣言の答えはすべて覚えておく（ほかの要確認にも出る） */
 async function llmAsk(key) {
@@ -881,6 +896,7 @@ function llmUI(anchor) {
   const r = llmResults.get(anchor);
   let h = `<div class="keys"><button data-llm-ask="${esc(anchor)}"${r?.busy ? " disabled" : ""}>${r?.busy ? "Gemini に聞いています…" : r?.read ? "もう一度 Gemini に聞く" : "Gemini に聞く（前後の宣言と一緒に）"}</button>`;
   if (r?.error) h += `<span class="warn" style="font-size:12px;align-self:center">${esc(r.error)}</span>`;
+  if (r?.read && r.turn) h += `<span class="mute" style="font-size:12px;align-self:center">${r.turn}° 回すと読めました</span>`;
   if (r?.read) {
     h += `<span class="mute" style="font-size:12px;align-self:center">Gemini の読み:</span><button data-read="${esc(anchor)}" data-v="${esc(r.read)}">${esc(llmLabel(r.read))} を採用</button>`;
     h += `<span class="mute" style="font-size:12px;align-self:center">${r.sure ? "自信あり" : `<span class="warn">自信なし</span>`}${r.sheet ? `（宣言 ${r.sheet[0]}〜${r.sheet[1]} 件目の表で）` : ""}</span>`;

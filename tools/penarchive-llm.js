@@ -16,7 +16,7 @@
 "use strict";
 
 const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/";
-const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_MODEL = "gemini-3.8-flash";
 // 画像の解像度（Gemini 3 以降の media_resolution）は high（画像 1 枚 1,120 トークン）に固定する。
 // 何画素に縮めて読むかは公開されていない。"" は指定しない（モデルの既定）
 const DEFAULT_RESOLUTION = "high";
@@ -95,8 +95,10 @@ function renderSheet(cells, o = layoutFor(cells.length)) {
   return c.toDataURL("image/png").split(",")[1];
 }
 
-/** 読み方の説明。count はマスの数、previous は No.1 の直前の宣言の読み（なければ null） */
-function buildPrompt({ count, previous = null }) {
+/** 読み方の説明。count はマスの数、previous は No.1 の直前の宣言の読み（なければ null）。
+ *  turns: 向きを確かめる表（同じ宣言を 3 通りに回した組を並べたもの）のとき、1 組のマスの数（3） */
+function buildPrompt({ count, previous = null, turns = 0 }) {
+  if (turns) return buildTurnsPrompt(count, turns);
   const lines = [
     `This image is a table of ${count} handwritten page declarations, each taken from the top-right corner of a notebook page and drawn with a digital pen.`,
     `Each cell has a gray header with a printed label "No.1" to "No.${count}". The label is not part of the handwriting; read only the black handwritten strokes below it. Cells are numbered left to right, then top to bottom, and were written in this order over time. All cells use the same scale, so relative sizes are meaningful.`,
@@ -116,11 +118,26 @@ function buildPrompt({ count, previous = null }) {
     "- Parts crossed out with horizontal lines, or scribbled over to blacken them, were cancelled by the writer: ignore them and read only what remains.",
     "- A tiny dot or speck is noise, not a character.",
     '- If nothing valid remains in a cell, answer "none" for it.',
+    '- If the handwriting in a cell is clearly turned (upside down or sideways) so that you cannot read it upright, answer "!" for it. It will be sent again turned the other ways.',
     "- Read what is written. Use the sequence only to choose between readings that look equally plausible; never let it override what is clearly written.",
   ];
   if (previous) lines.push("", `The declaration written just before No.1 was "${previous}".`);
   lines.push("", `Answer format: one JSON object whose keys are the cell numbers "1" to "${count}" and whose values are the readings, e.g. {"1": "Δ7", "2": "check", "3": "Σ01?"}. Add "?" at the end of a reading only when you are not sure of it. No other text.`);
   return lines.join("\n");
+}
+
+/** 向きを確かめる表の説明。同じ宣言を回したものが turns マスずつ並ぶ */
+function buildTurnsPrompt(count, turns) {
+  return [
+    `This image is a table of ${count} cells with printed gray headers "No.1" to "No.${count}". Each cell shows a handwritten page declaration from a notebook, drawn with a digital pen.`,
+    `The cells come in groups of ${turns} (No.1–${turns}, No.${turns + 1}–${2 * turns}, ...). The cells in one group show the same handwriting turned by different angles; usually exactly one of them is upright.`,
+    "Read every cell as it appears, without turning it in your head, and answer with JSON only.",
+    "",
+    `A valid declaration is an optional single Greek capital letter from this list: ${SYMBOLS.join(" ")}, followed by 1 to 4 digits ("Δ6", "Σ01", "12", keep leading zeros), or a check mark (a large "×" or an "α"-like loop), answered as "check".`,
+    'Answer "!" for a cell whose handwriting is not upright. Parts crossed out or scribbled over were cancelled: ignore them. A tiny dot is noise.',
+    "",
+    `Answer format: one JSON object whose keys are "1" to "${count}" and whose values are the readings or "!", e.g. {"1": "!", "2": "Δ7", "3": "!"}. Add "?" at the end of a reading only when you are not sure of it. No other text.`,
+  ].join("\n");
 }
 
 /** 答えの形（"1"〜"count" をキー、読みを値にした 1 つのオブジェクト）。番号の抜けを API の側でも防ぐ */
@@ -155,6 +172,7 @@ function parseResponse(json, count) {
     const v = o[String(no)];
     if (typeof v !== "string") { out.push({ error: "答えにこの番号がありません" }); continue; }
     let read = v.normalize("NFC").replace(/\s+/g, "");
+    if (read === "!") { out.push({ turned: true }); continue; }
     const sure = !read.endsWith("?") && !read.endsWith("？");
     read = read.replace(/[?？]+$/, "");
     out.push(isRead(read) ? { read, sure } : { error: `宣言の形ではない答え: ${read || "（空）"}` });
@@ -166,7 +184,7 @@ function parseResponse(json, count) {
 // それでも駄目なら、予備のモデルに切り替えて同じことをする（無料枠の上限はモデルごとなので、切り替えると通ることが多い）
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
 const RETRY_DELAYS_MS = [2000, 5000, 12000];
-const DEFAULT_FALLBACKS = ["gemini-3.1-flash-lite", "gemini-3.6-flash"];
+const DEFAULT_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
 // 1 回の問い合わせを待つ上限。混み合うと応答がひどく遅れたり、接続が切れたりする（Safari では「Load failed」）。そのときは通信の失敗として聞き直す
 const TIMEOUT_MS = 90000;
 
@@ -180,7 +198,7 @@ function serverDelay(r, json) {
 }
 
 /** 1 つのモデルに 1 回聞く（解像度の指定を受け付けないときは、指定を外して聞き直す）。失敗は例外（status つき。通信の失敗は status 0） */
-async function askOnce({ key, model, png, count, previous, resolution, fetchImpl, timeoutMs = TIMEOUT_MS }) {
+async function askOnce({ key, model, png, count, previous, turns = 0, resolution, fetchImpl, timeoutMs = TIMEOUT_MS }) {
   const call = async res => {
     const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
@@ -190,7 +208,7 @@ async function askOnce({ key, model, png, count, previous, resolution, fetchImpl
         r = await fetchImpl(ENDPOINT + encodeURIComponent(model) + ":generateContent", {
           method: "POST",
           headers: { "content-type": "application/json", "x-goog-api-key": key },
-          body: JSON.stringify(requestBody(png, buildPrompt({ count, previous }), count, res)),
+          body: JSON.stringify(requestBody(png, buildPrompt({ count, previous, turns }), count, res)),
           referrerPolicy: "no-referrer",
           ...(ac ? { signal: ac.signal } : {}),
         });
@@ -218,7 +236,7 @@ async function askOnce({ key, model, png, count, previous, resolution, fetchImpl
 
 /** 1 枚の表を聞く。混み合いなどは間隔を広げて聞き直し、駄目なら fallbacks のモデルに切り替える。
  *  答えの model に実際に答えたモデル、resolution に実際の解像度の指定を入れる。すべて失敗したら最後の例外（tried に試したモデル） */
-async function ask({ key, model = DEFAULT_MODEL, fallbacks = DEFAULT_FALLBACKS, png, count, previous = null, resolution = DEFAULT_RESOLUTION,
+async function ask({ key, model = DEFAULT_MODEL, fallbacks = DEFAULT_FALLBACKS, png, count, previous = null, turns = 0, resolution = DEFAULT_RESOLUTION,
   fetchImpl = (typeof fetch !== "undefined" ? fetch : null), sleep = ms => new Promise(r => setTimeout(r, ms)), onRetry = null, timeoutMs = TIMEOUT_MS }) {
   if (!key) throw new Error("API キーがありません");
   const models = [model, ...fallbacks.filter(m => m && m !== model)].filter((m, i, a) => a.indexOf(m) === i);
@@ -226,7 +244,7 @@ async function ask({ key, model = DEFAULT_MODEL, fallbacks = DEFAULT_FALLBACKS, 
   for (const m of models) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const out = await askOnce({ key, model: m, png, count, previous, resolution, fetchImpl, timeoutMs });
+        const out = await askOnce({ key, model: m, png, count, previous, turns, resolution, fetchImpl, timeoutMs });
         out.model = m;
         return out;
       } catch (e) {
@@ -247,6 +265,20 @@ async function ask({ key, model = DEFAULT_MODEL, fallbacks = DEFAULT_FALLBACKS, 
   else if (last.status === 0) last.message += "（予備のモデルでも同じでした。通信が不安定か、Gemini が混み合っています）";
   last.tried = models;
   throw last;
+}
+
+// 向きが違うと答えたマスは、残りの 3 通りの向きに回して、もう 1 回だけ聞く（その表はマスを 3 倍使う）
+const TURNS = [180, 90, 270];
+/** 向きを確かめる表の答え（turns マスずつ）から、各宣言の読みを選ぶ。自信ありの読みを先に、同じなら TURNS の順で */
+function pickTurns(res, groups, turns = TURNS.length) {
+  const out = [];
+  for (let g = 0; g < groups; g++) {
+    const cands = res.slice(g * turns, (g + 1) * turns).map((r, k) => ({ ...r, turn: TURNS[k] })).filter(r => r.read);
+    const best = cands.find(r => r.sure) || cands[0];
+    out.push(best ? { read: best.read, sure: !!best.sure && cands.filter(r => r.sure && r.read !== best.read).length === 0, turn: best.turn }
+      : { error: "どの向きでも読めませんでした" });
+  }
+  return out;
 }
 
 /** 読む宣言（添字の昇順）を、それぞれ前後の宣言といっしょに入れた表の範囲にまとめる。1 枚に入る宣言はまとめて 1 回にする */
@@ -273,7 +305,7 @@ function windowAround(i, n, max = SHEET.maxCells, after = 3) {
   return [start, Math.min(n, start + max)];
 }
 
-const api = { DEFAULT_FALLBACKS, RETRY_DELAYS_MS, LAYOUTS, layoutFor, DEFAULT_MODEL, DEFAULT_RESOLUTION, windowsFor, ENDPOINT, SHEET, sheetScale, placeCell, sheetSize, renderSheet, buildPrompt, schema, requestBody, parseResponse, ask, chunks, windowAround, isRead };
+const api = { TURNS, pickTurns, DEFAULT_FALLBACKS, RETRY_DELAYS_MS, LAYOUTS, layoutFor, DEFAULT_MODEL, DEFAULT_RESOLUTION, windowsFor, ENDPOINT, SHEET, sheetScale, placeCell, sheetSize, renderSheet, buildPrompt, schema, requestBody, parseResponse, ask, chunks, windowAround, isRead };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenLLM = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
