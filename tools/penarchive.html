@@ -14,8 +14,9 @@
   手元のブラウザで開くか、ホームページなどに置いて開く。ページにはリポジトリ名・データ・トークンを含まない（すべて開いた人のブラウザに入る）。
   公開の場所に置くときは、同じオリジンのほかのページのスクリプトが localStorage のトークンを読めるので、専用のサブドメインかフォルダのない独立したオリジンに置くのがよい。
   トークンは fine-grained（このリポジトリだけ・Contents: Read and write）。このブラウザの localStorage にだけ保存する。
-  編成はこのページで行う（engine.js。iPad のアプリと同じ規則）。保存では、入力（corrections.json・pins.json・settings.json・
-  config/digit-templates.json）と、そこから作った manifest・レポートを 1 つのコミットで書く。raw は読むだけ（追記のみの決まり）。
+  編成はこのページで行う（engine.js。iPad のアプリと同じ規則）。保存では、入力（corrections.json・pins.json・settings.json）と、
+  そこから作った manifest・レポートを 1 つのコミットで書く。raw は読むだけ（追記のみの決まり）。
+  宣言の筆跡をこのページで読むこと（数字・記号の見本照合・取り消し線の判定・見本の学習）は 2026-12 に削除した。宣言の読みは訂正だけから決める。
   PDF・.goodnotes はこのページで作って受け取る（render.js。リポジトリには置かない）。論文の紙は documents.js・ncode.js・vendor/pdf-lib.min.js。
   これらのスクリプトを同じフォルダに置く。論文の登録・刷り直しは documents.json と原本をすぐにコミットする。
   宣言を Gemini に読ませる機能（試験的・キーを入れたときだけ）は llm.js。
@@ -228,6 +229,7 @@ const blobCache = (() => {
     async get(k) { if (mem.has(k)) return mem.get(k); const db = await dbp; if (!db) return undefined;
       return new Promise(res => { try { const q = db.transaction("blobs").objectStore("blobs").get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); } catch { res(undefined); } }); },
     async put(k, v) { mem.set(k, v); const db = await dbp; if (!db) return; try { db.transaction("blobs", "readwrite").objectStore("blobs").put(v, k); } catch {} },
+    async del(k) { mem.delete(k); const db = await dbp; if (!db) return; try { db.transaction("blobs", "readwrite").objectStore("blobs").delete(k); } catch {} },
     async clear() { mem.clear(); const db = await dbp; if (!db) return; await new Promise(res => { try { const q = db.transaction("blobs", "readwrite").objectStore("blobs").clear(); q.onsuccess = q.onerror = () => res(); } catch { res(); } }); },
   };
 })();
@@ -285,15 +287,15 @@ function popMenu(anchor, html) {
 }
 
 // ---------- 状態 ----------
-// 編成はブラウザで行う: 入力（raw・corrections.json・pins.json・settings.json・config/digit-templates.json）から
+// 編成はブラウザで行う: 入力（raw・corrections.json・pins.json・settings.json）から
 // engine.js でノートを作り、保存のときに入力と manifest（出力）を 1 つのコミットで書く。iPad のアプリはオフライン時の暫定版。
 const E = window.PenEngine, R = window.PenRender;
-const INPUTS = [["corrections.json", "corr"], ["pins.json", "pins"], ["settings.json", "settings"], ["config/digit-templates.json", "templates"], ["documents.json", "docs"]];
+const INPUTS = [["corrections.json", "corr"], ["pins.json", "pins"], ["settings.json", "settings"], ["documents.json", "docs"]];
 const L = {
   head: null, files: new Map(),          // 正規化したパス → { path, sha }
   notes: [], binders: [], legacy: [],
   base: new Map(),                        // 今の main の manifest: ノート ID → { path, text, m }
-  corr: null, pins: null, settings: null, templates: null, sha: {},
+  corr: null, pins: null, settings: null, sha: {},
   reports: [],
   rawList: [], raws: [], rawOf: new Map(),
   strokes: null,                          // Stroke ID → raw の Stroke
@@ -309,16 +311,9 @@ const vis = x => !x.excluded;
 // キーの順によらない JSON（比較用。数値は 12 桁に丸める）
 const canon = v => E.canonJSON(v);
 
-// 数字の認識の結果（同じ筆跡・向き・見本なら同じ）を IndexedDB に残し、2 回目からの編成を速くする
-const recCache = { map: new Map(), used: new Set(), dirty: false };
+// 以前は数字の認識の結果を IndexedDB に残していた（認識は 2026-12 に削除）。残っている分は読み込みのときに消す
 const REC_KEY = "recognition-js-1";
-async function loadRecCache() { const v = await blobCache.get(REC_KEY); if (Array.isArray(v)) recCache.map = new Map(v); }
-function saveRecCache() {
-  if (!recCache.dirty) return;
-  recCache.dirty = false;
-  if (recCache.map.size > recCache.used.size * 2 + 500) recCache.map = new Map([...recCache.map].filter(([k]) => recCache.used.has(k)));
-  blobCache.put(REC_KEY, [...recCache.map]);
-}
+const dropRecCache = () => blobCache.del(REC_KEY).catch(() => {});
 
 async function loadAll(quiet = false) {
   $("#head").textContent = "読み込み中…";
@@ -430,7 +425,7 @@ function confirmIfAnswered(key) {
 let waitEvOf = null, waitEv = null;
 function waitingEvents() {
   if (waitEvOf === orgKey && waitEv) return waitEv;
-  const res = organizeWith(effectiveItems(), L.effPins || L.pins, effectiveSettings(), L.templates, true);
+  const res = organizeWith(effectiveItems(), L.effPins || L.pins, effectiveSettings(), true);
   const m = new Map();
   for (const { manifest: n } of res.notes) for (const e of n.events || []) if (e.source !== "virtual" && e.strokes?.length && !m.has(e.key)) m.set(e.key, e);
   waitEvOf = orgKey; return waitEv = m;
@@ -445,14 +440,14 @@ function confirmedRawList(list, corrItems, extraNames = null) {
   return list.filter(r => { const n = L.rawName.get(r) ?? extraNames?.get(r); return n != null && ok(n); });
 }
 // 編成。表示・要確認・manifest には、宣言が確定した取り込みだけを使う（all: true なら全部。宣言の筆跡の書き出し commands/ 用）
-const organizeWith = (corrItems, pins, settings, templates, all = false) => E.organize({
-  raws: all ? L.rawList : confirmedRawList(L.rawList, corrItems), corrections: { ...L.corr, items: corrItems }, pins, settings, templates, recognitionCache: recCache,
+const organizeWith = (corrItems, pins, settings, all = false) => E.organize({
+  raws: all ? L.rawList : confirmedRawList(L.rawList, corrItems), corrections: { ...L.corr, items: corrItems }, pins, settings,
 });
 // 送付済み・書き出しを、前から順に pins.json に当てる（それぞれ、その前の編成のページを固定する）
-function applyOps(corrItems, pins0, settings, templates) {
+function applyOps(corrItems, pins0, settings) {
   let pins = pins0;
   for (const op of staged.ops) {
-    const notes = organizeWith(corrItems, pins, settings, templates).notes.map(n => n.manifest);
+    const notes = organizeWith(corrItems, pins, settings).notes.map(n => n.manifest);
     try {
       if (op.kind === "sent") pins = E.markSent(notes, pins, op.id, new Date(op.at)) || pins;
       else if (op.kind === "export") pins = E.exportPlain(notes, pins, op.id, new Date(op.at))?.pins || pins;
@@ -486,14 +481,13 @@ async function loadVault() {
 let orgKey = null;
 function derive() {
   const items = effectiveItems(), settings = effectiveSettings();
-  const key = canon([items, staged.ops, settings, L.sha.templates, L.sha.pins, L.head?.sha]);
+  const key = canon([items, staged.ops, settings, L.sha.pins, L.head?.sha]);
   if (key === orgKey && L.res) return;
   orgKey = key;
   const t0 = performance.now();
-  const pins = staged.ops.length ? applyOps(items, L.pins, settings, L.templates) : L.pins;
-  L.res = organizeWith(items, pins, settings, L.templates);
+  const pins = staged.ops.length ? applyOps(items, L.pins, settings) : L.pins;
+  L.res = organizeWith(items, pins, settings);
   L.effPins = pins;
-  saveRecCache();
   L.orgMs = Math.round(performance.now() - t0);
   // 今の main の manifest と違うページ（保存すると変わる）に印をつける
   const notes = L.res.notes.map(({ path, manifest }) => {
@@ -627,7 +621,7 @@ async function exportCommands() {
   if (stagedCount()) return toast("未保存の変更を先に保存してください");
   for (let attempt = 0; attempt < 3; attempt++) {
     await loadAll(true);
-    const res = organizeWith(L.corr.items, L.pins, L.settings, L.templates, true);
+    const res = organizeWith(L.corr.items, L.pins, L.settings, true);
     const files = await commandFileChanges(res, L.corr.items);
     const corrText = E.appleJSON(L.corr);
     if (await corrNeedsRewrite(corrText)) files.push([L.files.get("corrections.json").path, corrText]);
@@ -658,16 +652,10 @@ async function save() {
       for (const k of delKeys) { const j = items.findIndex(x => canon(x) === k); if (j >= 0) items.splice(j, 1); }
       const fresh = add.filter(c => !items.some(x => canon(x) === canon(c)));
       const settings = setDiff ? { ...(L.settings || {}), ...setDiff } : L.settings;
-      // 正解の分かった宣言の筆跡を数字の見本に加える（アプリの addCorrections と同じ。訂正を当てる前の編成から）
-      let templates = L.templates, learned = 0;
-      const before = organizeWith(L.corr.items, L.pins, settings, L.templates, true);
-      const lr = E.learnDigits([...E.pastCheckCorrections(L.corr, L.templates), ...fresh], before.notes.map(n => n.manifest), before.items, L.templates, before.format);
-      if (lr.added) { templates = { ...(L.templates || { version: 1 }), templates: lr.templates }; learned = lr.added; }
       const allItems = items.concat(fresh);
       staged.ops = ops;
-      const pins = ops.length ? applyOps(allItems, L.pins, settings, templates) : L.pins;
-      const res = organizeWith(allItems, pins, settings, templates);
-      saveRecCache();
+      const pins = ops.length ? applyOps(allItems, L.pins, settings) : L.pins;
+      const res = organizeWith(allItems, pins, settings);
 
       const files = [];   // [パス, 中身（null は削除）]
       const put = (p, text) => files.push([L.files.get(nfc(p))?.path || p, text]);
@@ -676,7 +664,6 @@ async function save() {
       if (canon(allItems) !== canon(L.corr.items) || await corrNeedsRewrite(corrText)) put("corrections.json", corrText);
       if (pins !== L.pins) put("pins.json", E.appleJSON(pins));
       if (setDiff && canon(settings) !== canon(L.settings)) put("settings.json", E.appleJSON(settings));
-      if (learned) put("config/digit-templates.json", E.appleJSON(templates));
       let changedNotes = 0;
       const keep = new Set();
       for (const { path, manifest } of res.notes) {
@@ -691,13 +678,12 @@ async function save() {
         put(`reports/${rep.id}.json`, E.appleJSON(rep.json));
       }
       // 宣言の筆跡（commands/）も、読みや訂正が変わったものを一緒に書く（ほかに変更がないときは書かない）
-      if (files.length) for (const f of await commandFileChanges(organizeWith(allItems, pins, settings, templates, true), allItems)) files.push(f);
+      if (files.length) for (const f of await commandFileChanges(organizeWith(allItems, pins, settings, true), allItems)) files.push(f);
       if (!files.length) { clearStaged(); toast("変更はありませんでした"); await loadAll(); render(); return; }
       const parts = [];
       if (canon(allItems) !== canon(L.corr.items)) parts.push(`訂正 ${add.length + delKeys.length + edits.length} 件`);
       if (ops.length) parts.push(`送付・書き出し ${ops.length} 件`);
       if (setDiff) parts.push("設定");
-      if (learned) parts.push(`数字の見本 ${learned} 件を学習`);
       parts.push(`ノート ${changedNotes} 件を整理し直し`);
       const message = parts.join("、") + "（ブラウザ）";
       const tree = await api(repoPath(`/git/trees`), { method: "POST", body: JSON.stringify({ base_tree: L.head.tree,
@@ -834,8 +820,8 @@ function viewPage(n) {
   h += `<div class="row"><label>作成</label>${fmtTime(keyTime(p.created))}${p.preview ? `<span class="tag" title="保存すると、この内容で manifest を書き直します">変更あり</span>` : ""}</div>`;
   h += `<div class="row"><label>ページ番号</label><input id="pNum" size="5" value="${esc(p.number || "")}"> <button data-act="number" data-key="${esc(numKey)}">設定</button></div>`;
   // この紙に書いた宣言（番号・チェックなど）。読み違い・書き直しを手で読み直す
-  const decls = (n.events || []).filter(e => e.page === p.id && e.source === "paper" && e.strokes?.length);
-  if (decls.length) h += `<div class="row"><details class="more" style="margin:0"><summary>この紙の宣言（${decls.length}）</summary>${decls.map(e => `<div style="margin:6px 0"><span>${esc(e.read || (e.kind === "ignored" ? `無視した${e.recognized ? `（${e.recognized} と読めた）` : ""}` : "（読めない）"))}</span> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${fmtTime(keyTime(e.key))}${e.remark ? " · " + esc(e.remark) : ""}</span>${readUI(e.key, e.read, [e.recognized, ...(e.alternatives || [])].filter(x => x && x !== e.read))}</div>`).join("")}</details></div>`;
+  const decls = (n.events || []).filter(e => e.page === p.id && e.source !== "virtual" && e.strokes?.length);
+  if (decls.length) h += `<div class="row"><details class="more" style="margin:0"><summary>この紙の宣言（${decls.length}）</summary>${decls.map(e => `<div style="margin:6px 0"><span>${esc(declLabel(e))}</span> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${fmtTime(keyTime(e.key))}${e.remark ? " · " + esc(e.remark) : ""}</span>${readUI(e.key, declRead(e))}</div>`).join("")}</details></div>`;
   const o = p.orientation || 0;
   h += `<div class="row"><label>向き</label><button data-act="orient" data-key="${esc(key)}" data-v="${(o + 270) % 360}" title="左に回す">↺</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 90) % 360}" title="右に回す">↻</button> <button data-act="orient" data-key="${esc(key)}" data-v="${(o + 180) % 360}">上下</button></div>`;
   h += `<div class="row">${p.excluded ? `<span class="mute">ゴミ箱</span> <button data-restore-page="${esc(p.id)}">戻す</button>` : `<button class="danger" data-act="exclude" data-key="${esc(key)}">ゴミ箱へ</button>`}</div>`;
@@ -904,17 +890,20 @@ function allPending() {
   return out;
 }
 // 宣言の読みを直せる要確認（anchor が宣言のキー）
-const DECL_PENDING = new Set(["lowConfidence", "longStroke", "newBinder", "pageNumber", "ignoredCommand", "rewrite"]);
+const DECL_PENDING = new Set(["unread", "longStroke", "newBinder", "pageNumber", "ignoredCommand"]);
+// まだ読みのない宣言（訂正がない。チェックとして扱っている）。今の読みとしては出さない
+const isUnread = e => !!e?.flags?.includes("unread");
+const declRead = e => (e && !isUnread(e) ? e.read || null : null);
+const declLabel = e => (isUnread(e) ? "（まだ読んでいない）" : e.kind === "ignored" ? "宣言ではない" : e.read ? llmLabel(e.read) : "（読めない）");
 const isDeclPending = q => DECL_PENDING.has(q.kind) && !!q.anchor;
 function pendingDone(q) {
   const cmd = isDeclPending(q);
   return effectiveItems().some(c => c.ok === q.key || (cmd && c.command === q.anchor)
-    || (q.kind === "lateStrike" && c.command != null && (c.command === q.anchor || c.command === q.value))
     || ((q.kind === "overlap" || q.kind === "suspectMerged" || q.kind === "paperChange") && c.split === true && c.before === q.anchor)
     || (q.kind === "orientation" && c.pageOf === q.anchor && c.orientation != null));
 }
 // 宣言そのものの要確認（宣言が確定する前でも出す）
-const isDeclLike = q => isDeclPending(q) || q.kind === "lateStrike";
+const isDeclLike = q => isDeclPending(q);
 function heldPage(q) {
   if (isDeclLike(q)) return false;
   const f = q.page && q.note.pages.find(x => x.id === q.page);
@@ -930,16 +919,16 @@ function viewDeclCheck(r, unsure, evs) {
     h += `<table><tr><th></th><th>日時</th><th>今の読み</th><th></th></tr>`;
     for (const x of unsure) {
       const e = evs.find(y => y.key === x.key);
-      const cur = e?.read || null, cands = [...(x.item.candidates || []), e?.recognized, ...(e?.alternatives || [])].filter(v => v && v !== cur);
+      const cur = declRead(e), cands = (x.item.candidates || []).filter(v => v && v !== cur);
       h += `<tr${x.answered ? ` style="opacity:.45"` : ""}><td>${prevSVG(e?.preview, true)}</td><td style="white-space:nowrap">${esc(fmtTime(keyTime(x.key)))}</td>`;
-      h += `<td>${cur ? `<b>${esc(llmLabel(cur))}</b>` : `<span class="mute">（読めない）</span>`}${x.answered ? ` <span class="mute" style="font-size:12px">答えた</span>` : ""}${x.item.reason ? `<div class="mute" style="font-size:12px">${esc(x.item.reason)}</div>` : ""}</td><td>`;
+      h += `<td>${cur ? `<b>${esc(llmLabel(cur))}</b>` : `<span class="mute">${esc(e ? declLabel(e) : "（読めない）")}</span>`}${x.answered ? ` <span class="mute" style="font-size:12px">答えた</span>` : ""}${x.item.reason ? `<div class="mute" style="font-size:12px">${esc(x.item.reason)}</div>` : ""}</td><td>`;
       if (cur && !x.answered) h += `<button data-read="${esc(x.key)}" data-v="${esc(cur)}">この読みでよい（${esc(llmLabel(cur))}）</button>`;
       h += readUI(x.key, cur, [...new Set(cands)]) + `</td></tr>`;
     }
     h += `</table>`;
   }
   const rest = evs.filter(e => !unsure.some(x => x.key === e.key));
-  if (rest.length) h += `<details class="more"><summary>${unsure.length ? "ほかの宣言" : "この取り込みの宣言"}（${rest.length}）</summary>${rest.map(e => `<details class="more" style="margin:2px 0 2px 8px"><summary>${prevSVG(e.preview)} <b>${esc(e.read ? llmLabel(e.read) : "（読めない）")}</b> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${esc(fmtTime(keyTime(e.key)))}</span></summary>${readUI(e.key, e.read, [e.recognized, ...(e.alternatives || [])].filter(v => v && v !== e.read))}</details>`).join("")}</details>`;
+  if (rest.length) h += `<details class="more"><summary>${unsure.length ? "ほかの宣言" : "この取り込みの宣言"}（${rest.length}）</summary>${rest.map(e => `<details class="more" style="margin:2px 0 2px 8px"><summary>${prevSVG(e.preview)} <b>${esc(declLabel(e))}</b> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${esc(fmtTime(keyTime(e.key)))}</span></summary>${readUI(e.key, declRead(e))}</details>`).join("")}</details>`;
   h += `<div class="bar" style="margin-top:6px"><button data-confirm-raw="${esc(r)}" title="宣言を確定済みにして、この取り込みのページの要確認を出します">${open.length ? "残りもこのままで確定する" : "確定済みにする"}</button></div>`;
   return h + `</div>`;
 }
@@ -969,18 +958,14 @@ function viewPending() {
       h += ` <button data-pend-split="${esc(q.anchor)}" title="${q.kind === "overlap" ? "重ねて書き始めた位置から" : q.kind === "paperChange" ? "コードが変わった位置から" : "疑わしい位置から"}新しいページにします">別の紙だった（ここから分ける）</button>`;
     if (q.kind === "orientation" && q.anchor)
       h += `<div class="keys">${[0, 90, 180, 270].map(r => `<button data-pend-orient="${esc(q.anchor)}" data-v="${r}">${r}°</button>`).join("")}</div>`;
-    if (cmd) h += llmUI(q.anchor) + readUI(q.anchor, q.value, q.alternatives);
-    // 確定した宣言を後から取り消し線で消した（書き直した）: 消した宣言の読みと、取り消し線と判定した画そのものの読みを手で直せるようにする
-    // （記号の横棒や派手な重ね書きを取り消し線と取り違えることがある）
-    if (q.kind === "lateStrike" && q.value) h += `<div class="mute" style="font-size:12px;margin-top:6px">消した宣言を読み直す</div>` + readUI(q.value, readOf(q.value));
-    if (q.kind === "lateStrike" && q.anchor) h += `<div class="mute" style="font-size:12px;margin-top:6px">取り消し線ではなく、書き直した宣言だった（読みを選ぶ）</div>` + readUI(q.anchor, null, q.alternatives, false);
+    if (cmd) h += llmUI(q.anchor) + readUI(q.anchor, q.kind === "unread" ? null : q.value);
     h += `</td></tr>`;
   }
   return h + `</table>`;
 }
 
 // 宣言の読みを直す操作（候補・チェック・宣言ではない・手入力）。訂正 command + read
-// alternatives: 書き直しと判定したときの、ほかの読み（取り消し線を除かずに読んだもの・前に書いた分も含めて読んだもの）
+// alternatives: ほかの読みの候補（Gemini の答えなど）
 // 記号の行: 読みの数字はそのままで、記号だけを替える（Γ3 → Δ3・3 など）。記号の読み違いを 1 回で直す
 function readUI(anchor, value, alternatives = [], withNone = true) {
   const cands = [...new Set([value, ...(alternatives || []), "check", withNone ? "none" : null].filter(Boolean))];
@@ -1006,7 +991,6 @@ function readUI(anchor, value, alternatives = [], withNone = true) {
   return h + `<input size="6" data-read-in="${esc(anchor)}"> <button data-read="${esc(anchor)}">この読みにする</button></details>`;
 }
 const eventOf = key => { for (const n of L.notes) { const e = (n.events || []).find(x => x.key === key); if (e) return e; } return null; };
-const readOf = key => eventOf(key)?.read ?? null;
 // ---------- 宣言を Gemini に読ませる（試験的。penarchive-llm.js） ----------
 // キーを入れたときだけ、要確認の宣言に「Gemini に聞く」を出す。答えは候補として見せ、採用したときだけ訂正（command + read）にする
 const LLM = window.PenLLM;
@@ -1104,9 +1088,9 @@ function viewLLM() {
   h += `</table>`;
   h += `<div class="bar"><button data-llm-act="save">保存</button>${key ? ` <button data-llm-act="forget">キーを消す</button>` : ""}</div>`;
   if (!key) return h;
-  const n = paperEvents().filter(e => e.read).length;
+  const n = paperEvents().filter(e => declRead(e)).length;
   h += `<h3 style="margin-top:18px">これまでの宣言で試す</h3>`;
-  h += `<p class="mute">紙に書いた宣言 ${n} 件を、書いた順に ${llmConf.maxCells} 件までの表にまとめて Gemini に聞き、今の読み（訂正を含む）と、このページの認識の読みを比べます。枠は ${LLM.chunks(n, llmConf.maxCells).length} 回分使います。採用はしません（訂正は増えません）。</p>`;
+  h += `<p class="mute">紙に書いた宣言 ${n} 件を、書いた順に ${llmConf.maxCells} 件までの表にまとめて Gemini に聞き、今の読み（訂正）と比べます。まだ読みのない宣言は入れません。枠は ${LLM.chunks(n, llmConf.maxCells).length} 回分使います。採用はしません（訂正は増えません）。</p>`;
   h += `<div class="bar">${llmEval?.running ? `<button data-llm-act="stop">止める</button>` : `<button data-llm-act="eval">始める</button>`}${llmEval?.rows?.length && !llmEval.running ? ` <button data-llm-act="csv">結果を CSV で保存</button>` : ""}</div>`;
   if (!llmEval) return h;
   const rows = llmEval.rows, done = rows.filter(r => r.llm != null);
@@ -1114,26 +1098,26 @@ function viewLLM() {
   h += `<p>${llmEval.running ? `${rows.length} / ${llmEval.total} 件目…` : `${rows.length} / ${llmEval.total} 件`}${llmEval.message ? ` <span class="warn">${esc(llmEval.message)}</span>` : ""}</p>`;
   if (done.length) {
     const sure = done.filter(r => r.sure), sureHit = sure.filter(r => r.llm === r.truth).length;
-    h += `<p>今の読みと一致: <b>Gemini ${hit("llm")} / ${done.length}</b>（自信ありの答えでは ${sureHit} / ${sure.length}）・このページの認識 ${hit("engine")} / ${done.length}</p>`;
+    h += `<p>今の読みと一致: <b>Gemini ${hit("llm")} / ${done.length}</b>（自信ありの答えでは ${sureHit} / ${sure.length}）</p>`;
   }
-  h += `<table><tr><th></th><th>日時</th><th>今の読み</th><th>認識</th><th>Gemini</th></tr>`;
+  h += `<table><tr><th></th><th>日時</th><th>今の読み</th><th>Gemini</th></tr>`;
   for (const r of rows.slice().reverse()) {
     const mark = (v, ok) => v == null ? "" : `<span${ok ? "" : ` class="warn"`}>${esc(llmLabel(v))}</span>`;
-    h += `<tr><td>${prevSVG(eventOf(r.key)?.preview)}</td><td>${esc(fmtTime(keyTime(r.key)))}<div class="mute" style="font-size:12px">表 ${r.sheet}</div></td><td>${esc(llmLabel(r.truth))}${r.corrected ? ` <span class="mute" style="font-size:12px">訂正</span>` : ""}</td><td>${mark(r.engine, r.engine === r.truth)}</td>`
+    h += `<tr><td>${prevSVG(eventOf(r.key)?.preview)}</td><td>${esc(fmtTime(keyTime(r.key)))}<div class="mute" style="font-size:12px">表 ${r.sheet}</div></td><td>${esc(llmLabel(r.truth))}${r.corrected ? ` <span class="mute" style="font-size:12px">訂正</span>` : ""}</td>`
       + `<td>${r.error ? `<span class="warn" style="font-size:12px">${esc(r.error)}</span>` : `${mark(r.llm, r.llm === r.truth)}${r.sure === false ? ` <span class="mute" style="font-size:12px">自信なし</span>` : ""}`}</td></tr>`;
   }
   return h + `</table>`;
 }
 
 async function llmRunEval() {
-  const evs = paperEvents().filter(e => e.read);
+  const evs = paperEvents().filter(e => declRead(e));
   const parts = LLM.chunks(evs.length, llmConf.maxCells);
   llmEval = { running: true, stop: false, total: evs.length, rows: [], message: "" };
   render();
   const wait = ms => new Promise(r => setTimeout(r, ms));
   for (const [n, [a, b]] of parts.entries()) {
     if (llmEval.stop) { llmEval.message = "止めました"; break; }
-    const rows = evs.slice(a, b).map(ev => ({ key: ev.key, truth: ev.read, corrected: ev.source === "corrected", engine: ev.recognized ?? "check", sheet: n + 1 }));
+    const rows = evs.slice(a, b).map(ev => ({ key: ev.key, truth: ev.read, corrected: ev.source === "corrected", sheet: n + 1 }));
     llmEval.rows.push(...rows);
     llmEval.message = `表 ${n + 1} / ${parts.length} を聞いています`;
     if (tab === "settings") render();
@@ -1170,8 +1154,8 @@ document.addEventListener("click", e => {
   else if (a === "stop") { if (llmEval) llmEval.stop = true; }
   else if (a === "csv") {
     const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const lines = [["key", "time", "truth", "corrected", "engine", "gemini", "sure", "error"].join(",")]
-      .concat(llmEval.rows.map(r => [r.key, fmtTime(keyTime(r.key)), r.truth, r.corrected ? 1 : 0, r.engine, r.llm, r.sure == null ? "" : r.sure ? 1 : 0, r.error].map(q).join(",")));
+    const lines = [["key", "time", "truth", "corrected", "gemini", "sure", "error"].join(",")]
+      .concat(llmEval.rows.map(r => [r.key, fmtTime(keyTime(r.key)), r.truth, r.corrected ? 1 : 0, r.llm, r.sure == null ? "" : r.sure ? 1 : 0, r.error].map(q).join(",")));
     download(`gemini-宣言の読み-${llmConf.model}.csv`, "﻿" + lines.join("\n"), "text/csv");
   }
 });
@@ -1257,8 +1241,6 @@ const SETTING_FIELDS = [
   ["layoutNewPageScore", "別の紙を重ねた疑いのスコア", "これ以上の重なりは要確認に出す"],
   ["layoutContinueScore", "続きとみなすスコア", ""],
   ["longCommandStrokeCells", "長すぎる宣言の線（セル）", "これより長い線を含む宣言は警告"],
-  ["digitMaxDistance", "数字認識: 一致とみなす距離の上限", ""],
-  ["digitMinConfidence", "数字認識: 要確認にする確信度", "これ未満なら要確認"],
 ];
 function viewSettings() {
   const s = E.loadSettings(effectiveSettings());
@@ -1340,7 +1322,7 @@ async function migrateToNewRepo(target, passphrase) {
   if (meta.permissions && !meta.permissions.push) throw new Error(`トークンで ${target} に書き込めません`);
   // いまの main を読み、編成の結果を控える
   await loadAll(true); orgKey = null; derive();
-  const snap = () => E.canonJSON([L.strokes.size, L.res.notes.map(n => n.manifest), L.corr.items, L.pins, L.settings, L.templates, L.docs]);
+  const snap = () => E.canonJSON([L.strokes.size, L.res.notes.map(n => n.manifest), L.corr.items, L.pins, L.settings, L.docs]);
   const before = snap(), strokes = L.strokes.size;
   const files = [...L.files.values()].map(f => ({ path: f.path, read: () => /\.(json|md|txt|gitignore)$/i.test(f.path) || f.path === ".gitignore" ? blobText(f.sha, f.path) : blobBytes(f.sha, f.path) }));
   const call = (method, p, body) => apiRaw(`/repos/${target}${p}`, method === "GET" ? {} : { method, body: JSON.stringify(body) });
@@ -1914,7 +1896,7 @@ checkVersion();
 
 async function start() {
   if (!conf.token) { $("#login").hidden = false; $("#repoIn").value = conf.repo; return; }
-  try { await loadRecCache(); await loadAll(); $("#login").hidden = true; $("#app").hidden = false; render(); }
+  try { dropRecCache(); await loadAll(); $("#login").hidden = true; $("#app").hidden = false; render(); }
   catch (e) { $("#login").hidden = false; $("#app").hidden = true; $("#repoIn").value = conf.repo; $("#loginErr").textContent = e.locked ? "" : e.status === 401 ? "トークンが無効です" : e.status === 404 ? "リポジトリが見つかりません" : e.message;
     // 鍵だけが要るときは、リポジトリ・トークンの欄を出さない（保存したトークンをそのまま使う）
     $("#unlockBox").hidden = !e.locked; $("#loginFields").hidden = !!e.locked;
@@ -1949,7 +1931,7 @@ $("#go").onclick = () => {
     return location.reload();
   } localStorage.setItem("pa.repo", $("#repoIn").value.trim()); const t = $("#tokIn").value.trim(); if (t) localStorage.setItem("pa.token", t); $("#loginErr").textContent = ""; start(); };
 // ペンから取り込む（penarchive-pen.js。Web Bluetooth のあるブラウザだけ。失敗してもほかの機能には響かない）
-try { window.PenArchivePen?.install({ commandFileChanges, confirmedRawList, L, E, api, repoPath, nfc, loadAll, render, toast, recCache, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
+try { window.PenArchivePen?.install({ commandFileChanges, confirmedRawList, L, E, api, repoPath, nfc, loadAll, render, toast, branch: BRANCH, currentTab: () => tab }); } catch (e) { console.warn(e); }
 start();
 </script>
 <script src="token-reveal.js"></script><!-- 一時的: トークン表示（移行用）。消すときはこの行と token-reveal.js -->

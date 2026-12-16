@@ -1,13 +1,13 @@
 // PenArchive 編成エンジンの JavaScript 版（試作）。
 //
-// Swift の Core（PenArchive.swiftpm/Core の Engine・PenLibrary の編成と出力・DigitRecognizer・Estimators・
-// Corrections・Geometry）を移したもの。入力（raw・corrections.json・pins.json・settings.json・
-// config/digit-templates.json）から、ノートの manifest を作る。
+// Swift の Core（PenArchive.swiftpm/Core の Engine・PenLibrary の編成と出力・Estimators・
+// Corrections・Geometry）を移したもの。入力（raw・corrections.json・pins.json・settings.json）から、ノートの manifest を作る。
+// 宣言の筆跡をページで読むこと（Swift の DigitRecognizer を移した数字・記号の見本照合、取り消し線の判定、見本の学習）は
+// 2026-12 に削除した。宣言の読みは訂正（command + read）だけから決め、訂正のない宣言はチェックとして扱って要確認に出す。
 //
 // 試作の範囲:
 // - 全体の作り直しだけ（節目ごとの途中状態の保存と、変わった位置からの再生はしない）。
 // - 出力は manifest の中身とフォルダの位置だけ（PDF・SVG・ページの JSON・レポート・cache は作らない）。
-// - 数字の見本の学習（訂正から見本を足す）はしない。
 // ブラウザ（<script src>）でも Node（require）でも動く。DOM は使わない。
 (function (root) {
 "use strict";
@@ -82,13 +82,12 @@ function isDeclaration(s) {
 
 const DEFAULT_SETTINGS = {
   version: 3, noteGapHours: 2, epochGapMinutes: 30, paperFormatId: "a4-landscape", layoutMinGapSeconds: 2,
-  layoutNewPageScore: 2, layoutContinueScore: 0.8, longCommandStrokeCells: 30, digitMaxDistance: 2.2,
-  digitMinConfidence: 0.3, sendFormat: "pdf",
+  layoutNewPageScore: 2, layoutContinueScore: 0.8, longCommandStrokeCells: 30, sendFormat: "pdf",
 };
 function loadSettings(o) {
   const s = { ...DEFAULT_SETTINGS };
   for (const k of Object.keys(DEFAULT_SETTINGS)) if (o && o[k] !== undefined && o[k] !== null) s[k] = o[k];
-  if ((o?.version ?? 1) < 3) { if (s.digitMinConfidence === 0.12) s.digitMinConfidence = DEFAULT_SETTINGS.digitMinConfidence; s.version = 3; }
+  if ((o?.version ?? 1) < 3) s.version = 3;
   return s;
 }
 
@@ -288,342 +287,6 @@ const LayoutEstimator = {
   },
 };
 
-// ---------- 数字の認識（DigitRecognizer.swift） ----------
-
-const SAMPLE_COUNT = 32;
-const CHECK_LABEL = "check";
-
-function isStrikeCandidate(s) {
-  if (s.length < 2) return false;
-  const a = s[0], b = s[s.length - 1];
-  let length = 0;
-  for (let k = 1; k < s.length; k++) length += hypot(s[k].x - s[k - 1].x, s[k].y - s[k - 1].y);
-  const dx = Math.abs(b.x - a.x), dy = Math.abs(b.y - a.y);
-  if (!(length > 0 && dx >= 1)) return false;
-  return hypot(dx, dy) / length >= 0.8 && dy <= dx * Math.tan(30 * Math.PI / 180);
-}
-
-/** 取り消し線を探す。{lines:Set, struck:Set} */
-function strikes(strokes, excluding = new Set()) {
-  const boxes = strokes.map(s => Box.of(s));
-  const candidates = strokes.map((_, i) => i).filter(i => !excluding.has(i) && isStrikeCandidate(strokes[i]));
-  const result = { lines: new Set(), struck: new Set() };
-  const all = () => new Set([...result.lines, ...result.struck]);
-  if (!candidates.length) return result;
-  const angle = i => {
-    const s = strokes[i];
-    let dx = s[s.length - 1].x - s[0].x, dy = s[s.length - 1].y - s[0].y;
-    if (dx < 0) { dx = -dx; dy = -dy; }
-    return Math.atan2(dy, dx);
-  };
-  const yAt = (i, x) => {
-    const a = strokes[i][0], b = strokes[i][strokes[i].length - 1];
-    if (!(Math.abs(b.x - a.x) > 1e-9)) return (a.y + b.y) / 2;
-    const t = Math.min(1, Math.max(0, (x - a.x) / (b.x - a.x)));
-    return a.y + (b.y - a.y) * t;
-  };
-  const used = new Set();
-  const candidateSet = new Set(candidates);
-  const victims = (lines, exclude) => {
-    const span = new Box();
-    lines.forEach(l => span.addBox(boxes[l]));
-    const shortest = lines.length ? Math.min(...lines.map(l => boxes[l].width)) : 0;
-    const resAll = all();
-    return strokes.map((_, j) => j).filter(j => {
-      const shortCandidate = candidateSet.has(j) && boxes[j].width < 0.6 * shortest && !lines.includes(j);
-      if (!(!exclude.has(j) || shortCandidate) || resAll.has(j) || boxes[j].isEmpty) return false;
-      const b = boxes[j];
-      const cx = (b.minX + b.maxX) / 2;
-      if (!(cx >= span.minX && cx <= span.maxX)) return false;
-      const margin = Math.max(b.height * 0.2, 0.2);
-      return lines.some(l => { const y = yAt(l, cx); return y >= b.minY - margin && y <= b.maxY + margin; });
-    });
-  };
-  // 二重線
-  candidates.forEach((i, n) => {
-    if (used.has(i)) return;
-    for (const j of candidates.slice(n + 1)) {
-      if (used.has(j)) continue;
-      if (!(Math.abs(angle(i) - angle(j)) <= 15 * Math.PI / 180)) continue;
-      const lo = Math.max(boxes[i].minX, boxes[j].minX), hi = Math.min(boxes[i].maxX, boxes[j].maxX);
-      if (!(hi - lo >= 0.5 * Math.min(boxes[i].width, boxes[j].width))) continue;
-      const v = victims([i, j], new Set([...candidateSet, ...all()]));
-      if (!(v.length && v.some(k => k < Math.max(i, j)))) continue;
-      const u = new Box(); v.forEach(k => u.addBox(boxes[k]));
-      const pairWidth = Math.max(boxes[i].maxX, boxes[j].maxX) - Math.min(boxes[i].minX, boxes[j].minX);
-      if (!(pairWidth >= 0.8 * Math.max(u.width, 0.6 * u.height))) continue;
-      result.lines.add(i); result.lines.add(j);
-      v.forEach(k => result.struck.add(k));
-      used.add(i); used.add(j);
-      break;
-    }
-  });
-  // 長い 1 本
-  for (const i of candidates) {
-    if (used.has(i)) continue;
-    const v = victims([i], new Set([...candidateSet, ...all()]));
-    if (!(v.length && v.some(k => k < i))) continue;
-    const u = new Box(); v.forEach(k => u.addBox(boxes[k]));
-    const line = boxes[i];
-    const w = Math.max(u.width, 0.6 * u.height);
-    const over = 0.1 * w;
-    const cx = (u.minX + u.maxX) / 2;
-    if (!(line.width >= 1.2 * w && line.minX <= cx - w / 2 - over && line.maxX >= cx + w / 2 + over)) continue;
-    result.lines.add(i);
-    v.forEach(k => result.struck.add(k));
-    used.add(i);
-  }
-  // 消した印の範囲に中心がある残りの画
-  if (result.lines.size) {
-    const u = new Box(); result.struck.forEach(k => u.addBox(boxes[k]));
-    const span = new Box(); result.lines.forEach(k => span.addBox(boxes[k]));
-    const m = u.height * 0.2;
-    strokes.forEach((_, j) => {
-      if (all().has(j) || boxes[j].isEmpty) return;
-      const b = boxes[j];
-      const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
-      if (cx >= span.minX && cx <= span.maxX && cy >= u.minY - m && cy <= u.maxY + m) result.struck.add(j);
-    });
-  }
-  return result;
-}
-const strikeAll = st => new Set([...st.lines, ...st.struck]);
-
-function openLoopRatio(stroke) {
-  if (!stroke.length) return 0;
-  const a = stroke[0], b = stroke[stroke.length - 1];
-  const box = Box.of(stroke);
-  const size = Math.max(box.width, box.height);
-  if (!(size > 0)) return 0;
-  return hypot(b.x - a.x, b.y - a.y) / size;
-}
-
-/** 書き手の x 方向の重なりで画を桁ごとにまとめる（添字の組） */
-function segmentIndices(strokes) {
-  const items = [];
-  strokes.forEach((s, i) => { if (s.length) items.push([Box.of(s), i]); });
-  // Swift の sorted は安定ではないが、同じ minX の画はほぼない
-  items.sort((p, q) => p[0].minX - q[0].minX);
-  const all = new Box(); items.forEach(it => all.addBox(it[0]));
-  const tolerance = Math.max(0.3, all.height * 0.08);
-  const groups = [];
-  for (const [b, s] of items) {
-    const last = groups[groups.length - 1];
-    if (last) {
-      const overlap = Math.min(last[0].maxX, b.maxX) - Math.max(last[0].minX, b.minX);
-      const narrow = Math.min(last[0].width, b.width);
-      if (overlap > -tolerance && (overlap > narrow * 0.25 || narrow < tolerance * 3)) { last[0].addBox(b); last[1].push(s); continue; }
-    }
-    const nb = new Box().addBox(b);
-    groups.push([nb, [s]]);
-  }
-  return groups.map(g => g[1]);
-}
-
-function resample(strokes, n) {
-  const ss = strokes.filter(s => s.length);
-  if (!ss.length) return [];
-  let total = 0;
-  for (const s of ss) if (s.length > 1) for (let i = 1; i < s.length; i++) total += hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
-  if (total <= 1e-9) return Array.from({ length: n }, () => ss[0][0]);
-  const interval = total / (n - 1);
-  const out = [ss[0][0]];
-  let acc = 0;
-  for (const s of ss) {
-    if (s.length <= 1) continue;
-    let prev = s[0], i = 1;
-    while (i < s.length) {
-      const cur = s[i];
-      const d = hypot(cur.x - prev.x, cur.y - prev.y);
-      if (acc + d >= interval && d > 0) {
-        const r = (interval - acc) / d;
-        const q = { x: prev.x + r * (cur.x - prev.x), y: prev.y + r * (cur.y - prev.y) };
-        out.push(q); prev = q; acc = 0;
-      } else { acc += d; prev = cur; i += 1; }
-    }
-  }
-  const lastS = ss[ss.length - 1], last = lastS[lastS.length - 1];
-  while (out.length < n) out.push(last);
-  return out.length > n ? out.slice(0, n) : out;
-}
-
-function normalize(strokes) {
-  let pts = resample(strokes, SAMPLE_COUNT);
-  if (!pts.length) return [];
-  const b = Box.of(pts);
-  const size = Math.max(b.width, b.height, 1e-6);
-  pts = pts.map(p => ({ x: (p.x - b.minX) / size, y: (p.y - b.minY) / size }));
-  let cx = 0, cy = 0;
-  for (const p of pts) cx += p.x; cx /= pts.length;
-  for (const p of pts) cy += p.y; cy /= pts.length;
-  return pts.map(p => ({ x: p.x - cx, y: p.y - cy }));
-}
-
-function cloud(a, b, start, n) {
-  const matched = new Array(n).fill(false);
-  let sum = 0, i = start;
-  do {
-    let minD = Infinity, index = 0;
-    for (let j = 0; j < n; j++) {
-      if (matched[j]) continue;
-      const dx = a[i].x - b[j].x, dy = a[i].y - b[j].y;
-      const d = Math.sqrt(dx * dx + dy * dy);   // Math.hypot より速い（最後の桁の違いは照合に効かない）
-      if (d < minD) { minD = d; index = j; }
-    }
-    matched[index] = true;
-    const weight = 1 - ((i - start + n) % n) / n;
-    sum += weight * minD;
-    i = (i + 1) % n;
-  } while (i !== start);
-  return sum;
-}
-function cloudDistance(a, b) {
-  const n = Math.min(a.length, b.length);
-  if (n <= 0) return Infinity;
-  const step = Math.max(1, Math.trunc(Math.sqrt(n) * 0.5));
-  let best = Infinity;
-  for (let i = 0; i < n; i += step) best = Math.min(best, cloud(a, b, i, n), cloud(b, a, i, n));
-  return best;
-}
-
-/** 汎用の初期テンプレート（BuiltInDigits） */
-const BUILT_IN_DIGITS = (() => {
-  const out = [];
-  const add = (label, strokes) => out.push({ label, strokes: strokes.map(s => s.map(p => [p.x, p.y])), userSample: false });
-  const arc = (cx, cy, rx, ry, a0, a1, n = 16) => {
-    const r = [];
-    for (let k = 0; k <= n; k++) { const a = (a0 + (a1 - a0) * k / n) * Math.PI / 180; r.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) }); }
-    return r;
-  };
-  const line = pts => pts.map(([x, y]) => ({ x, y }));
-  add("0", [arc(0.3, 0.5, 0.28, 0.5, -90, 270, 24)]);
-  add("0", [arc(0.3, 0.5, 0.22, 0.5, -100, 250, 24)]);
-  add("1", [line([[0.5, 0], [0.5, 1]])]);
-  add("1", [line([[0.3, 0.2], [0.5, 0], [0.5, 1]])]);
-  add("1", [line([[0.3, 0.2], [0.5, 0], [0.5, 1]]), line([[0.3, 1], [0.7, 1]])]);
-  add("2", [arc(0.5, 0.28, 0.4, 0.28, 200, 380).concat(line([[0.12, 1], [0.95, 1]]))]);
-  add("2", [arc(0.5, 0.3, 0.4, 0.3, 190, 400).concat(line([[0.1, 1], [0.95, 0.98]]))]);
-  add("3", [arc(0.45, 0.25, 0.4, 0.25, 200, 450).concat(arc(0.45, 0.75, 0.45, 0.25, -90, 160))]);
-  add("3", [line([[0.1, 0], [0.85, 0], [0.4, 0.42]]).concat(arc(0.45, 0.72, 0.45, 0.28, -80, 160))]);
-  add("4", [line([[0.65, 0], [0.05, 0.68], [0.95, 0.68]]), line([[0.68, 0.3], [0.68, 1]])]);
-  add("4", [line([[0.6, 0], [0.05, 0.68], [0.95, 0.68]]), line([[0.68, 0], [0.68, 1]])]);
-  add("4", [line([[0.1, 0], [0.05, 0.6], [0.9, 0.6]]), line([[0.7, 0], [0.7, 1]])]);
-  add("5", [line([[0.85, 0]]).concat(line([[0.2, 0], [0.15, 0.45]]), arc(0.45, 0.7, 0.42, 0.3, -150, 160))]);
-  add("5", [line([[0.15, 0], [0.12, 0.45]]).concat(arc(0.45, 0.7, 0.42, 0.3, -150, 160)), line([[0.15, 0], [0.85, 0]])]);
-  add("6", [arc(0.9, 0.7, 0.8, 0.7, -100, -170, 8).concat(arc(0.45, 0.72, 0.38, 0.28, 180, 540))]);
-  add("6", [line([[0.75, 0], [0.3, 0.4], [0.12, 0.75]]).concat(arc(0.45, 0.74, 0.36, 0.26, 180, 520))]);
-  add("7", [line([[0.05, 0], [0.95, 0], [0.35, 1]])]);
-  add("7", [line([[0.05, 0.1], [0.05, 0], [0.95, 0], [0.4, 1]])]);
-  add("7", [line([[0.05, 0], [0.95, 0], [0.4, 1]]), line([[0.3, 0.5], [0.85, 0.5]])]);
-  add("8", [arc(0.5, 0.25, 0.32, 0.25, 0, -270, 12).concat(arc(0.5, 0.73, 0.4, 0.27, -90, 270, 16), arc(0.5, 0.25, 0.32, 0.25, 90, 0, 6))]);
-  add("8", [arc(0.5, 0.25, 0.3, 0.25, 0, 360, 14), arc(0.5, 0.74, 0.4, 0.26, -90, 270, 16)]);
-  add("9", [arc(0.45, 0.28, 0.38, 0.28, 0, -360, 18).concat(line([[0.83, 0.28], [0.75, 1]]))]);
-  add("9", [arc(0.45, 0.28, 0.38, 0.28, 10, -350, 18).concat(line([[0.83, 0.3], [0.83, 1]]))]);
-  const c = CHECK_LABEL;
-  add(c, [line([[0, 0], [1, 1]]), line([[1, 0], [0, 1]])]);
-  add(c, [line([[0, 0.15], [1, 0.85]]), line([[1, 0], [0, 1]])]);
-  add(c, [line([[0, 0], [1, 0.7]]), line([[1, 0], [0, 0.7]])]);
-  add(c, [line([[1, 0], [0.55, 0.5]]).concat(arc(0.27, 0.55, 0.27, 0.4, 60, 330, 18), line([[0.55, 0.5], [0.95, 1]]))]);
-  add(c, [line([[1, 0], [0.6, 0.45]]).concat(arc(0.3, 0.5, 0.3, 0.32, 50, 320, 18), line([[0.6, 0.45], [1, 0.8]]))]);
-  return out;
-})();
-
-class DigitRecognizer {
-  constructor(userTemplates = []) {
-    this.prepared = BUILT_IN_DIGITS.concat(userTemplates).map(t => ({
-      label: t.label, cloud: normalize(t.strokes.map(s => s.map(p => ({ x: p[0], y: p[1] })))),
-      userSample: !!t.userSample, isSymbol: isSymbol(t.label),
-    }));
-    this.hasSymbolTemplates = this.prepared.some(p => p.isSymbol);
-  }
-  read(strokes, crossing, maxDistance) {
-    const st = strikes(strokes, new Set(crossing.map((c, i) => (c ? i : -1)).filter(i => i >= 0)));
-    if (st.lines.size) {
-      const all = strikeAll(st);
-      const keep = strokes.map((_, i) => i).filter(i => !all.has(i));
-      if (!keep.length) return { text: null, confidence: 1, isBar: false, distances: [], struck: strokes.length, cancelled: true, isCheckMark: false };
-      const r = this.readPlain(keep.map(i => strokes[i]), keep.map(i => (i < crossing.length ? crossing[i] : false)), maxDistance);
-      r.struck = all.size;
-      return r;
-    }
-    return this.readPlain(strokes, crossing, maxDistance);
-  }
-  readPlain(strokes, crossing, maxDistance) {
-    const R = (text, confidence, isBar, distances, extra = {}) => ({ text, confidence, isBar, distances, struck: 0, cancelled: false, isCheckMark: false, ...extra });
-    const indexGroups = segmentIndices(strokes);
-    for (const g of indexGroups) {
-      if (g.length !== 1) continue;
-      const i = g[0];
-      if (!(i < crossing.length && crossing[i])) continue;
-      const b = Box.of(strokes[i]);
-      if (b.width >= 3 && b.height <= b.width * 0.3) return R(null, 1, true, []);
-    }
-    const groups = indexGroups.map(g => g.map(i => strokes[i]));
-    if (!groups.length || groups.length > (this.hasSymbolTemplates ? 4 : 3)) return R(null, 0.5, false, []);
-    let text = "", minConf = 1;
-    const dists = [];
-    for (let gi = 0; gi < groups.length; gi++) {
-      const g = groups[gi];
-      const allowSymbol = gi === 0 && groups.length >= 2 && this.hasSymbolTemplates;
-      const c = this.classify(g, allowSymbol, groups.length === 1);
-      if (!c) return R(null, 0.5, false, dists);
-      const [label, d1, d2] = c;
-      dists.push(d1);
-      if (label === CHECK_LABEL && d1 <= maxDistance) return R(null, 0.5, false, dists, { isCheckMark: true });
-      if (label === "0" && g.length === 1 && openLoopRatio(g[0]) > 0.6) return R(null, 0.5, false, dists);
-      const margin = Number.isFinite(d2) && d2 > 0 ? Math.max(0, 1 - d1 / d2) : 1;
-      const closeness = Math.max(0, 1 - d1 / maxDistance);
-      if (d1 > maxDistance) return R(null, Math.min(0.5, 1 - closeness), false, dists);
-      text += label;
-      minConf = Math.min(minConf, Math.min(1, margin * 2) * 0.6 + closeness * 0.4);
-    }
-    return R(text, minConf, false, dists);
-  }
-  classify(strokes, symbols, checks) {
-    const c = normalize(strokes);
-    if (!c.length || !this.prepared.length) return null;
-    const best = new Map();
-    for (const t of this.prepared) {
-      if (!((symbols || !t.isSymbol) && (checks || t.label !== CHECK_LABEL))) continue;
-      let d = cloudDistance(c, t.cloud);
-      if (t.userSample) d *= 0.9;
-      if (d < (best.has(t.label) ? best.get(t.label) : Infinity)) best.set(t.label, d);
-    }
-    const sorted = [...best.entries()].sort((a, b) => a[1] - b[1]);
-    if (!sorted.length) return null;
-    return [sorted[0][0], sorted[0][1], sorted.length > 1 ? sorted[1][1] : Infinity];
-  }
-}
-
-/** 位置つきの数字の見本。コマンドの位置ごとに、それより前に使い始めた見本だけで読む */
-class DigitBank {
-  constructor(templates, maxDistance) {
-    this.global = templates.filter(t => t.from == null);
-    this.positional = templates.filter(t => t.from != null)
-      .sort((a, b) => cmp(a.from, b.from) || cmp(a.source ?? "", b.source ?? ""));
-    this.maxDistance = maxDistance;
-    this.cache = new Map();
-    this.globalHash = null;
-  }
-  static hashText(t) { const h = new StableHasher(); h.string(t); return h.short + h.a.toString(16); }
-  /** その位置のコマンドを読む認識器と、使う見本の組の指紋（認識結果の覚え書きのキーに使う） */
-  recognizerAt(key) {
-    let n = 0;
-    while (n < this.positional.length && this.positional[n].from < key) n += 1;
-    let r = this.cache.get(n);
-    if (!r) {
-      if (this.globalHash == null) this.globalHash = DigitBank.hashText(JSON.stringify(this.global));
-      const ids = this.positional.slice(0, n).map(t => `${t.from}|${t.source ?? ""}|${t.label}|${DigitBank.hashText(JSON.stringify(t.strokes))}`);
-      const fp = DigitBank.hashText([RECOGNIZER_VERSION, this.globalHash, String(this.maxDistance), ...ids].join("\n"));
-      r = { recognizer: new DigitRecognizer(this.global.concat(this.positional.slice(0, n))), fingerprint: fp };
-      this.cache.set(n, r);
-    }
-    return r;
-  }
-}
-/** 認識の手順を変えたら上げる（ブラウザに残した認識結果の覚え書きを使わなくなる） */
-const RECOGNIZER_VERSION = "js-1";
-
 // ---------- 訂正と固定（Corrections.swift） ----------
 
 function timeKey(iso) {
@@ -762,7 +425,7 @@ class Engine {
     this.epochGapMs = Math.trunc(ctx.settings.epochGapMinutes * 60000);
     this.minGapMs = Math.trunc(ctx.settings.layoutMinGapSeconds * 1000);
     this.lastPaper = new Map(); // ページ id → 最後に足した筆跡の紙のコード
-    this.stats = { events: 0, outOfRange: 0, recognized: 0 };
+    this.stats = { events: 0, outOfRange: 0 };
     this.reindex();
   }
 
@@ -815,7 +478,7 @@ class Engine {
         case "write":
           if (this.state.pendingCommand.length) this.finalizeCommand(false);
           if (this.ctx.pins.eventKeys.has(v.key)) this.applyPinnedEvent(v.key);
-          else this.interpret({ value: v.value, key: v.key, source: "virtual", items: [], reading: null, rotation: null,
+          else this.interpret({ value: v.value, key: v.key, source: "virtual", items: [], rotation: null,
             time: StrokeKey.ms(v.key) ?? 0, month: this.monthOf(v.key) });
           break;
       }
@@ -884,62 +547,15 @@ class Engine {
     // 宣言そのものの書き順で向きが決まるときは、それを使う（後の本文の動きより確か。図のページや逆さまの紙でも外れにくい）
     const own = Engine.declarationDirection(items);
     if (own != null) rotation = own;
-    const readItems = Engine.lastDeclaration(items, rotation, ctx.format);
-    let reading = this.recognize(readItems, rotation);
-    let fallbackFrom = null;
-    if (own == null && reading.text == null && !reading.isBar && !reading.cancelled && rotation !== st.lastOrientation) {
-      const alt = this.recognize(Engine.lastDeclaration(items, st.lastOrientation, ctx.format), st.lastOrientation);
-      if (alt.text != null) { fallbackFrom = rotation; rotation = st.lastOrientation; reading = alt; }
-    }
-    let value = reading.text ?? "check";
-    let source = "paper";
+    // 宣言の筆跡をページで機械的に読むことはしない（2026-12 に数字・記号の見本照合と取り消し線の判定を削除した）。
+    // 読みは訂正（corrections.json の command + read）だけから決める。訂正のない宣言は「まだ読んでいない」として、チェックとして扱う。
     const r = ctx.corrections.reads.get(key);
-    // 書き直し（取り消し線・続けて書いた宣言）と判定したときの、ほかの読み。取り消し線の判定は記号の横棒や重ね書きで誤りやすいので、直す候補に出す
-    const alternatives = r !== undefined ? [] : this.rewriteAlternatives(items, readItems, reading, rotation);
-    if (r !== undefined && r !== "none") { value = r; source = "corrected"; }
-    else if (reading.cancelled) {
-      this.ignoreCommand(key, items, reading, rotation, month, "取り消し線ですべて消した宣言（なかったことにした）", ["rewrite"], null, alternatives);
+    if (r === "none") {
+      this.ignoreCommand(key, items, rotation, month, "宣言ではないと訂正した", []);
       return;
-    } else {
-      const prev = this.lateStrikeTarget(items, rotation);
-      if (prev) {
-        const lab = prev.read == null ? "—" : prev.read === "check" ? "チェック" : prev.read;
-        const alts = alternatives.length ? alternatives : this.plainReadings(items, rotation);
-        this.ignoreCommand(key, items, reading, rotation, month, `確定した宣言（${lab}）の後から引いた取り消し線`, ["lateStrike"], prev.key, alts);
-        return;
-      }
     }
-    this.interpret({ value, key, source, items, reading, rotation, time, month, fallbackFrom,
-      superseded: items.length - readItems.length, alternatives });
-  }
-
-  /** 取り消し線を除かずに読んだもの（取り消し線と判定した画も字の一部として読む） */
-  plainReadings(items, rotation) {
-    if (!items.length) return [];
-    const { recognizer, fingerprint } = this.ctx.digits.recognizerAt(items[0].id);
-    const k = items.map(x => x.id).join(",") + "|" + rotation + "|" + fingerprint + "|plain";
-    const cache = this.ctx.recognitionCache;
-    let c = cache ? cache.map.get(k) : null;
-    if (cache) cache.used.add(k);
-    if (!c) {
-      const pts = items.map(x => x.writerPoints(rotation, this.ctx.format));
-      this.stats.recognized += 1;
-      const r0 = recognizer.readPlain(pts, items.map(x => x.crossing), this.ctx.settings.digitMaxDistance);
-      c = { text: r0.text, confidence: r0.confidence, isBar: r0.isBar, struck: 0, cancelled: false, isCheckMark: r0.isCheckMark };
-      if (cache) { cache.map.set(k, c); cache.dirty = true; }
-    }
-    return c.text != null ? [c.text] : [];
-  }
-
-  /** 書き直しと判定した宣言の、ほかの読みの候補（重複なし。今の読みは除く） */
-  rewriteAlternatives(items, readItems, reading, rotation) {
-    const rewritten = readItems.length < items.length || reading.struck > 0 || reading.cancelled;
-    if (!rewritten) return [];
-    const out = [];
-    if (readItems.length < items.length) { const all = this.recognize(items, rotation); if (all.text != null) out.push(all.text); }
-    if (reading.struck > 0 || reading.cancelled) out.push(...this.plainReadings(readItems, rotation));
-    if (readItems.length < items.length && (reading.struck > 0 || reading.cancelled)) out.push(...this.plainReadings(items, rotation));
-    return [...new Set(out)].filter(t => t !== reading.text);
+    if (r !== undefined) this.interpret({ value: r, key, source: "corrected", items, rotation, time, month });
+    else this.interpret({ value: "check", key, source: "paper", items, rotation, time, month, unread: true });
   }
 
   /** 宣言の書き順から決めた向き（記号と数字は書き手から見て左から右へ書くので、最初の画から最後の画へ進む向きが書き手の右）。
@@ -957,28 +573,8 @@ class Engine {
     return ax >= ay ? (dx > 0 ? 0 : 180) : (dy > 0 ? 90 : 270);
   }
 
-  /** 1 つのコマンド入力の中で、新しい宣言が始まった位置から後の画 */
-  static lastDeclaration(items, rotation, fmt) {
-    if (items.length < 2) return items;
-    const pts = items.map(x => x.writerPoints(rotation, fmt));
-    const mn = a => (a.length ? Math.min(...a.map(p => p.x)) : 0), mx = a => (a.length ? Math.max(...a.map(p => p.x)) : 0);
-    let start = 0, runMinX = mn(pts[0]), runMaxX = mx(pts[0]);
-    for (let i = 1; i < items.length; i++) {
-      const minX = mn(pts[i]), maxX = mx(pts[i]);
-      const splittable = !items[i].crossing && !isStrikeCandidate(pts[i]);
-      const gap = items[i].start - items[i - 1].end >= 30000;
-      const restart = minX <= runMinX + 1.5 && runMaxX >= runMinX + 8;
-      if (splittable && (gap || restart)) { start = i; runMinX = minX; runMaxX = maxX; }
-      else { runMinX = Math.min(runMinX, minX); runMaxX = Math.max(runMaxX, maxX); }
-    }
-    return items.slice(start);
-  }
-
-  ignoreCommand(key, items, reading, rotation, month, remark, flags, cancels, alternatives = []) {
-    const event = { key, kind: "ignored", source: "paper", strokes: items.map(x => x.id), recognized: reading.text,
-      confidence: reading.confidence, rotation, remark, preview: this.preview(items, rotation) };
-    if (cancels != null) event.cancels = cancels;
-    if (alternatives.length) event.alternatives = alternatives;
+  ignoreCommand(key, items, rotation, month, remark, flags) {
+    const event = { key, kind: "ignored", source: "corrected", strokes: items.map(x => x.id), rotation, remark, preview: this.preview(items, rotation) };
     let target;
     const loc = this.locate(this.state.current);
     if (loc) target = loc[0];
@@ -986,42 +582,6 @@ class Engine {
     else target = this.check(key, month, "check");
     event.page = this.state.current;
     this.record(event, flags, target);
-  }
-
-  lateStrikeTarget(items, rotation) {
-    const fmt = this.ctx.format;
-    if (!items.length || items.some(x => x.crossing)) return null;
-    const pts = items.map(x => x.writerPoints(rotation, fmt));
-    if (!pts.every(isStrikeCandidate)) return null;
-    const cur = this.state.current;
-    const loc = this.locate(cur);
-    if (cur == null || !loc) return null;
-    const evs = this.notes[loc[0]].events;
-    let prev = null;
-    for (let i = evs.length - 1; i >= 0; i--) {
-      const e = evs[i];
-      if (e.page === cur && e.source !== "virtual" && e.kind !== "ignored" && e.strokes.length) { prev = e; break; }
-    }
-    if (!prev) return null;
-    const prevItems = prev.strokes.map(id => this.items.get(id)).filter(Boolean);
-    if (!prevItems.length) return null;
-    const prevPts = prevItems.map(x => x.writerPoints(rotation, fmt));
-    const st = strikes(prevPts.concat(pts));
-    for (let k = prevPts.length; k < prevPts.length + pts.length; k++) if (!st.lines.has(k)) return null;
-    if (!(st.struck.size * 2 >= prevPts.length)) return null;
-    return prev;
-  }
-
-  recognize(items, rotation) {
-    const { recognizer, fingerprint } = this.ctx.digits.recognizerAt(items[0]?.id ?? "");
-    const k = items.map(x => x.id).join(",") + "|" + rotation + "|" + fingerprint;
-    const cache = this.ctx.recognitionCache;
-    if (cache) { cache.used.add(k); const c = cache.map.get(k); if (c) return { ...c, distances: [] }; }
-    const pts = items.map(x => x.writerPoints(rotation, this.ctx.format));
-    this.stats.recognized += 1;
-    const r = recognizer.read(pts, items.map(x => x.crossing), this.ctx.settings.digitMaxDistance);
-    if (cache) { cache.map.set(k, { text: r.text, confidence: r.confidence, isBar: r.isBar, struck: r.struck, cancelled: r.cancelled, isCheckMark: r.isCheckMark }); cache.dirty = true; }
-    return r;
   }
 
   preview(items, rotation) {
@@ -1041,35 +601,15 @@ class Engine {
   }
 
   /** 宣言を解釈して編成を変える（§4.4.7・§4.5・§4.12.1） */
-  interpret({ value, key, source, items, reading, rotation, time, month, fallbackFrom = null, superseded = 0, alternatives = [] }) {
+  interpret({ value, key, source, items, rotation, time, month, unread = false }) {
     const st = this.state, ctx = this.ctx;
     const event = { key, kind: "check", source, strokes: items.map(x => x.id), read: value };
-    if (reading) { if (reading.text != null) event.recognized = reading.text; event.confidence = reading.confidence; }
     if (rotation != null) { event.rotation = rotation; const pv = this.preview(items, rotation); if (pv) event.preview = pv; }
     const flags = [];
-    if (source === "paper" && reading && reading.confidence < ctx.settings.digitMinConfidence) flags.push("lowConfidence");
     const parsed = splitDecl(value);
-    if (source === "paper" && reading && reading.text != null && !flags.includes("lowConfidence")
-      && (value === "01" || (parsed && parsed[0] != null) || (st.openNote != null && !this.isFrozen(st.openNote)))
-      && items.some(item => {
-        if (!item.crossing) return false;
-        const b = Box.of(item.writerPoints(rotation ?? 0, ctx.format));
-        return b.width >= 2 && b.height <= b.width * 0.35;
-      })) {
-      flags.push("lowConfidence"); flags.push("bar");
-    }
     if (items.some(x => x.length > ctx.settings.longCommandStrokeCells)) flags.push("longStroke");
-    // 書き直し（取り消し線で消した印を除いた・続けて書いた後の宣言だけを読んだ）と判定した。念のため要確認に出す
-    if (source === "paper" && reading && (superseded > 0 || reading.struck > 0)) flags.push("rewrite");
-    if (alternatives.length) event.alternatives = alternatives;
-    if (source === "paper" && fallbackFrom != null) {
-      if (!flags.includes("lowConfidence")) flags.push("lowConfidence");
-      flags.push("rotationFallback");
-      event.remark = `推定した向き（${fallbackFrom}°）では読めず、前のページの向き（${rotation ?? 0}°）で読んだ`;
-    }
-    if (superseded > 0 && source === "paper" && event.remark == null) {
-      event.remark = `本文を書かずに続けて書いた宣言なので、前の ${superseded} 画を除き、後の宣言だけを読んだ`;
-    }
+    // 訂正のない宣言（まだ読んでいない）。チェックとして扱い、要確認に出す
+    if (unread) { flags.push("unread"); event.remark = "まだ読みのない宣言（チェックとして扱った）"; }
 
     const symbol = parsed ? parsed[0] : null;
     const digits = parsed ? parsed[1] : "";
@@ -1079,19 +619,9 @@ class Engine {
     let effective = value;
     if (!closeOnly && value !== "check" && (!parsed || stripped === "")) {
       effective = "check";
-      if (source === "paper" && symbol == null && digits !== "") event.remark = "「0」は閉じる命令ではない（チェックとして扱った。始めるときは 01）";
+      if (source !== "virtual" && symbol == null && digits !== "") event.remark = "「0」は閉じる命令ではない（チェックとして扱った。始めるときは 01）";
       else if (symbol != null) event.remark = "記号だけの宣言はない（チェックとして扱った）";
     }
-    if (source === "paper" && symbol == null && effective !== "check" && !closeOnly && !isStart && digits.length === 1
-      && reading && reading.confidence < ctx.settings.digitMinConfidence && st.openNote != null) {
-      const f = this.noteIndex.get(st.openNote);
-      if (f !== undefined && this.notes[f].kind === "plain" && !this.isFrozen(st.openNote)) {
-        effective = "check";
-        flags.push("lowAsCheck");
-        event.remark = `確信度の低い 1 桁の数字（${value}）はチェックとして扱った`;
-      }
-    }
-
     // 書き出し済み（凍結）の正式ノートの範囲
     if (st.openNote != null && this.isFrozen(st.openNote)) {
       const c = this.frozenClose(st.openNote);
@@ -1141,7 +671,7 @@ class Engine {
       }
       target = this.check(key, month, "check");
       event.kind = "check";
-      if (source === "paper" && symbol == null && stripped !== "" && event.remark == null) event.remark = "なんでもノートでは「01」以外の数字を読まない";
+      if (source !== "virtual" && symbol == null && stripped !== "" && event.remark == null) event.remark = "なんでもノートでは「01」以外の数字を読まない";
     } else if (symbol != null) {
       let binderId = st.symbolBinder.get(symbol);
       if (binderId == null) {
@@ -1201,9 +731,8 @@ class Engine {
     } else {
       target = this.check(key, month, "check");
       event.kind = "check";
-      if (source === "paper") event.remark = "なんでもノートでは「01」以外の数字を読まない";
+      if (source !== "virtual") event.remark = "なんでもノートでは「01」以外の数字を読まない";
     }
-    if (reading && reading.struck > 0 && event.remark == null) event.remark = "取り消し線で消した印を除いて読んだ";
     event.page = st.current;
     this.record(event, flags, target);
   }
@@ -1632,7 +1161,6 @@ function fileStem(page, tz) {
   return stem + "_" + h.short;
 }
 
-const fmt2 = v => (v ?? 0).toFixed(2);
 
 function pendingItems(nb, corrections) {
   if (nb.exported) return [];
@@ -1643,27 +1171,14 @@ function pendingItems(nb, corrections) {
     if (anchor != null) o.anchor = anchor;
     if (value != null) o.value = value;
     const e = anchor != null ? nb.events.find(x => x.key === anchor) : null;
-    if (e?.alternatives?.length) o.alternatives = e.alternatives;
     out.push(o);
   };
   for (const e of nb.events) {
     const flags = new Set(e.flags || []);
     const label = e.read == null ? "—" : e.read === "check" ? "チェック" : e.read;
-    if (flags.has("lowConfidence")) {
-      const why = flags.has("lowAsCheck") ? `確信度 ${fmt2(e.confidence)}。チェックとして扱った。ページ番号なら読みを訂正`
-        : flags.has("bar") ? "枠を跨ぐ横棒を含む。チェックではないか"
-        : flags.has("rotationFallback") ? "推定した向きでは読めず、前のページの向きで読んだ"
-        : `確信度 ${fmt2(e.confidence)}`;
-      P("cmd:" + e.key, "lowConfidence", e.page, e.key, `数字の読み取りに自信がない（${label}、${why}）`, e.read);
-    }
+    if (flags.has("unread")) P("unread:" + e.key, "unread", e.page, e.key, "まだ読みのない宣言（チェックとして扱った）。読みを選ぶ", e.read);
     if (flags.has("longStroke")) P("long:" + e.key, "longStroke", e.page, e.key, `長い線が信号ゾーンに触れてコマンドになった可能性（${label}）`, e.read);
     if (flags.has("late")) P("late:" + e.key, "late", e.page, e.key, "書き出し済みのノートの範囲に後から届いた宣言", e.read);
-    if (flags.has("lateStrike")) P("strike:" + e.key, "lateStrike", e.page, e.key, e.remark ?? "確定した宣言の後から引いた取り消し線", e.cancels);
-    // 書き直しの判定は、ほかの要確認が出ていない宣言にだけ出す（読みを直す操作は同じなので重ねない）
-    if (flags.has("rewrite") && !["lowConfidence", "longStroke", "newBinder", "noOpening", "pageJump", "leadingZero", "ignored", "late"].some(f => flags.has(f))) {
-      const what = e.kind === "ignored" ? "取り消し線ですべて消した（なかったことにした）" : `取り消し線や続けて書いた分を除いて ${label} と読んだ`;
-      P("rewrite:" + e.key, "rewrite", e.page, e.key, `書き直しと判定した宣言（${what}）。記号・数字の読み違いでないか`, e.read ?? null);
-    }
     if (flags.has("newBinder")) {
       const sym = e.read ? (splitDecl(e.read)?.[0] ?? "") : "";
       P("binder:" + e.key, "newBinder", e.page, e.key, `新しいバインダ ${sym} を作った（記号の読み違いでないか）`, e.read);
@@ -1688,7 +1203,7 @@ function pendingItems(nb, corrections) {
 
 /**
  * 入力から編成を作る（全体の作り直し）。
- * input: { raws: [raw バッチの JSON], corrections, pins, settings, templates（digit-templates.json の JSON）, timeZone }
+ * input: { raws: [raw バッチの JSON], corrections, pins, settings, timeZone }
  * 戻り値: { notes: [{ path, manifest }], invalid, stats }
  */
 function organize(input) {
@@ -1699,7 +1214,6 @@ function organize(input) {
   const corrections = new CorrectionIndex(input.corrections);
   const pinsFile = input.pins || { frozen: [], sent: [] };
   const pins = new PinIndex(pinsFile);
-  const digits = new DigitBank(input.templates?.templates || [], settings.digitMaxDistance);
 
   // raw を ID 順に（同じ ID は 1 つに）。論文の紙の線はノートに入れない
   const all = new Map();
@@ -1707,7 +1221,7 @@ function organize(input) {
   const ids = [...all.keys()].sort();
   const stream = ids.map(id => all.get(id)).filter(s => !(s.stroke.page && PEN_BOOKS.has(s.stroke.page.book)));
 
-  const ctx = { settings, format, corrections, pins, timeZone, digits, recognitionCache: input.recognitionCache || null };
+  const ctx = { settings, format, corrections, pins, timeZone };
   const base = withPinnedPages([], pinsFile).concat((pinsFile.frozen || []).map(f => clone(f.note)));
   const engine = new Engine(base, ctx, all);
   engine.run(buildSteps(stream, corrections.virtuals));
@@ -1990,86 +1504,6 @@ function exportPlain(notes, pinsFile, id, now) {
   return { pins, file: name };
 }
 
-// ---------- 数字の見本の学習（DigitLearning.swift） ----------
-
-const MAX_LEARNED_PER_DIGIT = 20;
-const isLearnable = read => { const p = splitDecl(read); return !!p && p[1] !== ""; };
-
-/**
- * 正解の分かったコマンドの筆跡を、数字・記号・チェックの見本に加える。
- * fresh: 新しく加える訂正。notes: 訂正を加える前の編成（organize の結果の manifest）。
- * 戻り値 { templates（新しい digit-templates.json の templates）, added, skipped }
- */
-function learnDigits(fresh, notes, items, templatesFile, format = A4_LANDSCAPE) {
-  const events = notes.flatMap(n => n.events);
-  const pending = notes.flatMap(n => n.pending || []);
-  const findEvent = a => events.find(e => e.key === a || e.strokes[0] === a);
-  const labeled = [];
-  let skippedRewrite = 0;
-  for (const c of fresh) {
-    if (c.command != null && c.read != null && (isLearnable(c.read) || c.read === "check")) {
-      const e = findEvent(c.command);
-      // 書き直し（取り消し線・続けて書いた宣言）の筆跡は、どの画が字なのかわからないので見本にしない
-      if (e && (e.flags || []).some(f => f === "rewrite" || f === "lateStrike")) { skippedRewrite += 1; continue; }
-      if (e && e.strokes.length) labeled.push([e, c.read]);
-    } else if (c.ok != null) {
-      const item = pending.find(q => q.key === c.ok);
-      if (item && item.kind === "lowConfidence" && item.anchor != null) {
-        const e = findEvent(item.anchor);
-        if (e && e.read != null && isLearnable(e.read)) labeled.push([e, e.kind === "check" ? "check" : e.read]);
-      }
-    }
-  }
-  const templates = clone(templatesFile?.templates || []);
-  const result = { templates, added: 0, skipped: skippedRewrite };
-  if (!labeled.length) return result;
-  const known = new Set(templates.map(t => t.source).filter(x => x != null));
-  const learnedCount = new Map();
-  for (const t of templates) if (t.source != null) learnedCount.set(t.label, (learnedCount.get(t.label) || 0) + 1);
-  for (const [event, read] of labeled) {
-    const ordered = event.strokes.map(id => items.get(id)).filter(Boolean);
-    const digitsOnly = ordered.filter(x => !(x.crossing && Math.min(x.box.width, x.box.height) < 0.6 && Math.max(x.box.width, x.box.height) > 2));
-    let pts = digitsOnly.map(x => x.writerPoints(event.rotation ?? 0, format));
-    const st = strikes(pts);
-    if (st.lines.size) { const all = strikeAll(st); pts = pts.filter((_, i) => !all.has(i)); }
-    const toArr = s => s.map(p => [p.x, p.y]);
-    if (read === "check") {
-      const source = `${event.key}#check`;
-      if (known.has(source) || !pts.length) continue;
-      if ((learnedCount.get(CHECK_LABEL) || 0) >= MAX_LEARNED_PER_DIGIT) continue;
-      templates.push({ from: event.key, label: CHECK_LABEL, source, strokes: pts.map(toArr), userSample: true });
-      learnedCount.set(CHECK_LABEL, (learnedCount.get(CHECK_LABEL) || 0) + 1);
-      known.add(source);
-      result.added += 1;
-      continue;
-    }
-    const groups = segmentIndices(pts);
-    const labels = [...read];
-    if (groups.length !== labels.length || !groups.length) { result.skipped += 1; continue; }
-    groups.forEach((g, i) => {
-      const source = `${event.key}#${i}`;
-      if (known.has(source)) return;
-      const label = labels[i];
-      if ((learnedCount.get(label) || 0) >= MAX_LEARNED_PER_DIGIT) return;
-      templates.push({ from: event.key, label, source, strokes: g.map(k => toArr(pts[k])), userSample: true });
-      learnedCount.set(label, (learnedCount.get(label) || 0) + 1);
-      known.add(source);
-      result.added += 1;
-    });
-  }
-  return result;
-}
-
-/** 以前に「check」と訂正した宣言のうち、まだ見本にしていないもの（learnPastCheckCorrections） */
-function pastCheckCorrections(correctionsFile, templatesFile) {
-  const checks = (correctionsFile?.items || []).filter(c => c.command != null && c.read === "check");
-  const templates = templatesFile?.templates || [];
-  const known = new Set(templates.map(t => t.source).filter(x => x != null));
-  const learned = templates.filter(t => t.source != null && t.label === CHECK_LABEL).length;
-  if (learned >= MAX_LEARNED_PER_DIGIT) return [];
-  return checks.filter(c => !known.has(`${c.command}#check`));
-}
-
 // ---------- レポート（Report.swift の JSON） ----------
 
 const stampFormatters = new Map();
@@ -2095,7 +1529,8 @@ const canonJSON = v => JSON.stringify(v, (k, x) => (typeof x === "number" ? +x.t
 // 本文の筆跡・ノートの名前・訂正のメモは入れない。同じ入力からは同じ中身になる（変わったものだけ書く）。
 const COMMANDS_FORMAT = "penarchive-commands";
 const COMMAND_FIELDS = ["command", "read", "ok", "before", "time", "write", "split", "join", "pageOf", "orientation", "number"];
-const COMMAND_EVENT_FIELDS = ["kind", "rotation", "recognized", "confidence", "read", "source", "flags", "alternatives", "cancels"];
+// recognized・confidence・alternatives・cancels は、ページで宣言を読んでいた頃（2026-12 まで）の項目。今は出ない
+const COMMAND_EVENT_FIELDS = ["kind", "rotation", "read", "source", "flags"];
 /**
  * notes: 編成した manifest の配列。strokes: 画の ID → 生データの画。rawOf: 画の ID → 取り込みの名前。corrections: 訂正の項目。
  * 返り値: [{ name, path, json }]（name は取り込みの名前、json は書き出す文字列）
@@ -2203,7 +1638,7 @@ function compareNotes(currentList, result) {
   return diffs;
 }
 
-const api = { commandFiles, COMMANDS_FORMAT, segmentIndices, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, learnDigits, pastCheckCorrections, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, DigitRecognizer, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
+const api = { commandFiles, COMMANDS_FORMAT, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenEngine = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

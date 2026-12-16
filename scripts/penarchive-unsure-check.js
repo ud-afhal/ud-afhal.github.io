@@ -78,6 +78,9 @@ async function main() {
     assert.equal(badge.trim(), "1", "要確認の数に自信のない宣言が入っていない");
     const text = await page.textContent("#view");
     assert.match(text, /宣言の確認/); assert.match(text, /20261211-001/); assert.match(text, /縦棒 1 本/);
+    // ページでは宣言を読まないので、訂正のない宣言は「まだ読んでいない」と出し、「この読みでよい」は出さない
+    assert.match(text, /まだ読んでいない/);
+    assert.ok(!(await page.isVisible(`button[data-read="${lib.key}"][data-v="check"]:has-text("この読みでよい")`)), "読んでいない宣言に「この読みでよい」が出た");
     assert.ok(await page.isVisible(`button[data-read="${lib.key}"][data-v="7"]`), "候補の読みが出ていない");
     step("確認待ちの取り込みの自信のない宣言が、要確認の最初に出る（数 1）");
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });

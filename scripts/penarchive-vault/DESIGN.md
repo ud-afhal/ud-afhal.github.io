@@ -21,7 +21,7 @@
 暗号化するもの: このページが GitHub に書くファイルの中身すべて。
 - 筆跡: `raw/*.json`
 - 編成の結果: `<バインダ>/<ノート>/manifest.json`
-- 入力: `corrections.json`、`pins.json`、`settings.json`、`config/digit-templates.json`、`documents.json`
+- 入力: `corrections.json`、`pins.json`、`settings.json`、`config/digit-templates.json`（2026-12 から読まない。残っているものは暗号文のまま）、`documents.json`
 - 論文の原本: `documents/<id>/original.pdf`
 - 取り込みの記録: `reports/*.json`
 
