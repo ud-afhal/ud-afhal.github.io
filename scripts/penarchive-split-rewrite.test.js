@@ -1,4 +1,4 @@
-// 「ここから新しいページ」（訂正 split）と、書き直しと判定した宣言の要確認の試験。合成の筆跡だけを使う。
+// 「ここから新しいページ」（訂正 split）と、宣言の読み（訂正だけから決める）の試験。合成の筆跡だけを使う。
 // 実行: node --test scripts/penarchive-split-rewrite.test.js
 "use strict";
 const test = require("node:test");
@@ -34,22 +34,42 @@ test("別のノートへ移したページを分けると、分けた後半も�
   assert.deepEqual(pagesOf(r2, "plain"), [4, 6]);
 });
 
-test("取り消し線で書き直したと判定した宣言は要確認に出て、ほかの読みの候補を持つ", () => {
+test("宣言をページで読まない: 訂正のない宣言は「まだ読みのない宣言」としてチェック扱いになり、要確認に出る", () => {
+  const { S, mk, line, body, pause } = strokes();
+  // 「1」「1」と読めそうな縦線の宣言。以前は見本照合で数字として読んでいた
+  mk(line([110, 4], [110, 10]), 400); mk(line([114, 4], [114, 10]), 400);
+  pause(5000); body(30, 3);
+  const key = S[0].id;
+  const r = organize(S, []);
+  const e = r.notes.flatMap(n => n.manifest.events).find(x => x.key === key);
+  assert.equal(e.read, "check");
+  assert.equal(e.source, "paper");
+  assert.ok(e.flags.includes("unread"), JSON.stringify(e));
+  assert.equal(e.recognized, undefined);
+  assert.equal(e.confidence, undefined);
+  const q = r.notes.flatMap(n => n.manifest.pending).find(x => x.kind === "unread");
+  assert.equal(q.anchor, key);
+  // 読みを訂正すると、その読みで編成し、要確認は消える
+  const r2 = organize(S, [{ command: key, read: "Δ01" }]);
+  const e2 = r2.notes.flatMap(n => n.manifest.events).find(x => x.key === key);
+  assert.equal(e2.read, "Δ01");
+  assert.equal(e2.source, "corrected");
+  assert.ok(!(e2.flags || []).includes("unread"));
+  assert.ok(r2.notes.some(n => n.manifest.symbol === "Δ"));
+  assert.ok(!r2.notes.flatMap(n => n.manifest.pending).some(x => x.kind === "unread"));
+});
+
+test("取り消し線のように見える画があっても、ページでは書き直しと判定しない（読みは訂正だけで決まる）", () => {
   const { S, mk, line, body, pause } = strokes();
   mk([[108, 3], [110.5, 3], [109, 7]]); mk(line([107.5, 5], [111.5, 5.2])); mk(line([113, 3], [113, 7]));
   pause(5000); body(30, 3);
   const key = S[0].id;
   const r = organize(S, []);
-  const events = r.notes.flatMap(n => n.manifest.events);
-  const e = events.find(x => x.key === key);
-  assert.ok(e.flags.includes("rewrite"), JSON.stringify(e));
-  const q = r.notes.flatMap(n => n.manifest.pending).find(x => x.kind === "rewrite");
-  assert.equal(q.anchor, key);
-  assert.ok(q.alternatives.length >= 1);
-  // 読みを直すと（記号を替える）、その読みで編成し、要確認は消える
-  const r2 = organize(S, [{ command: key, read: "Δ" + (e.read === "check" ? "1" : e.read) }]);
-  assert.ok(r2.notes.some(n => n.manifest.symbol === "Δ"));
-  assert.ok(!r2.notes.flatMap(n => n.manifest.pending).some(x => x.kind === "rewrite"));
+  const e = r.notes.flatMap(n => n.manifest.events).find(x => x.key === key);
+  assert.equal(e.kind !== "ignored", true);
+  assert.ok(!(e.flags || []).includes("rewrite"));
+  assert.equal(e.alternatives, undefined);
+  assert.equal(e.strokes.length, 3);
 });
 
 // 宣言の向きを、宣言そのものの書き順（字を並べた向き）で決める
@@ -91,7 +111,7 @@ test("宣言の筆跡の書き出し: 取り込みごとに、宣言の画・読
   const c = o.commands[0];
   assert.equal(c.key, key);
   assert.equal(c.read, "Σ01");
-  assert.equal(c.recognized, "111");
+  assert.equal(c.recognized, undefined);
   assert.equal(c.strokes.length, 3);
   assert.deepEqual(Object.keys(c.strokes[0]), ["id", "x", "y", "dt", "f"]);
   assert.deepEqual(c.corrections, [{ command: key, read: "Σ01" }]);
