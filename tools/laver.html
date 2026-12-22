@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laver table | Chicken-generic over Rice</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+.laver-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:1em 0}
+.laver-form input{width:7em;min-height:40px;padding:6px 8px;border:1px solid var(--site-border);border-radius:2px;background:#fff;color:inherit;font:inherit}
+.laver-form button{min-height:40px;padding:6px 16px;border:1px solid #314a67;border-radius:2px;background:#314a67;color:#fff;font:inherit;cursor:pointer}
+#error{color:#a00000}
+.laver-scroll{max-width:100%;max-height:80vh;overflow:auto;border:1px solid var(--site-border);background:#fff}
+.laver-scroll table{border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums;overflow-wrap:normal}
+.laver-scroll th,.laver-scroll td{padding:3px 7px;text-align:right;white-space:nowrap;font-weight:400}
+.laver-scroll th{position:sticky;background:#e9dfdf;font-weight:700}
+.laver-scroll thead th{top:0;z-index:1}
+.laver-scroll tbody th{left:0}
+.laver-scroll thead th:first-child{left:0;z-index:2}
+.laver-scroll td.top{font-weight:700}
+.laver-scroll td.period{border-left:1px solid var(--site-border)}
+#map{display:block;width:100%;max-width:640px;height:auto;image-rendering:pixelated;border:1px solid var(--site-border)}
+</style>
+</head><body id="top"><header class="site-header"><a class="site-brand" href="/"><img src="/images/header.png" alt="ホーム"></a><nav class="site-nav" aria-label="メインナビゲーション"><a href="/">ホーム</a><a href="/materials.html">資料</a><a href="/updates.html">更新履歴</a><a href="/about.html">このサイトについて</a><a href="/links.html">リンク</a></nav>
+</header>
+<main class="paper">
+<h1>Laver table</h1>
+<p>正の整数 <i>N</i> に対し，{1, …, <i>N</i>} 上の演算 ∗ を次で定めます（<i>N</i> は2の冪でなくても構いません）．</p>
+<ul>
+<li><i>a</i> &lt; <i>N</i> のとき：<i>a</i> ∗ 1 = <i>a</i> + 1，<i>a</i> ∗ (<i>b</i> + 1) = (<i>a</i> ∗ <i>b</i>) ∗ (<i>a</i> + 1)</li>
+<li><i>N</i> ∗ <i>b</i> = <i>b</i></li>
+</ul>
+<form class="laver-form" id="form" novalidate>
+<label for="size">サイズ <i>N</i></label>
+<input id="size" type="number" inputmode="numeric" min="1" max="1024" step="1" value="8">
+<button type="submit">表示</button>
+<span>（1 以上 1024 以下）</span>
+</form>
+<p id="error" role="alert" hidden></p>
+<section id="result" hidden>
+<p id="summary" aria-live="polite"></p>
+<h2>表</h2>
+<p id="table-note">行 <i>a</i>，列 <i>b</i> の値が <i>a</i> ∗ <i>b</i> です．値 <i>N</i> は太字で示します．</p>
+<p id="table-skip" hidden>サイズが 128 を超えるため，数値の表は省略します．</p>
+<div class="laver-scroll" id="table" tabindex="0" role="region" aria-label="Laver table の数値"></div>
+<h2>色分け図</h2>
+<p>左上が 1 ∗ 1 で，下へ行 <i>a</i>，右へ列 <i>b</i> が増えます．値が大きいほど濃い色です．</p>
+<canvas id="map" role="img" aria-label="Laver table の色分け図"></canvas>
+</section>
+</main>
+<footer class="site-footer">© 2026 Ud.afhal</footer>
+<script src="/site.js"></script>
+<script>
+(function () {
+  "use strict";
+  const MAX = 1024;
+  const MAX_TABLE = 128;
+  const $ = (id) => document.getElementById(id);
+
+  // 下の行から順に，各行の1周期分だけを求める．
+  function laver(N) {
+    const rows = Array(N + 1);
+    const op = (a, b) => rows[a][(b - 1) % rows[a].length];
+    rows[N] = Array.from({ length: N }, (_, i) => i + 1);
+    for (let a = N - 1; a >= 1; a--) {
+      const r = [a + 1];
+      while (r[r.length - 1] !== N) r.push(op(r[r.length - 1], a + 1));
+      rows[a] = r;
+    }
+    return { op, period: (a) => rows[a].length };
+  }
+
+  function tableHtml(N, T) {
+    const out = ['<table><thead><tr><th scope="col">∗</th>'];
+    for (let b = 1; b <= N; b++) out.push(`<th scope="col">${b}</th>`);
+    out.push('<th scope="col">周期</th></tr></thead><tbody>');
+    for (let a = 1; a <= N; a++) {
+      out.push(`<tr><th scope="row">${a}</th>`);
+      for (let b = 1; b <= N; b++) {
+        const v = T.op(a, b);
+        out.push(v === N ? `<td class="top">${v}</td>` : `<td>${v}</td>`);
+      }
+      out.push(`<td class="period">${T.period(a)}</td></tr>`);
+    }
+    out.push("</tbody></table>");
+    return out.join("");
+  }
+
+  function drawMap(N, T) {
+    // 小さい表でも境目がぼけないよう，1マスを整数倍の大きさで描く．
+    const s = Math.max(1, Math.floor(1024 / N));
+    const canvas = $("map");
+    canvas.width = canvas.height = N * s;
+    const context = canvas.getContext("2d");
+    const light = [250, 244, 236];
+    const dark = [30, 48, 76];
+    for (let a = 1; a <= N; a++) {
+      for (let b = 1; b <= N; b++) {
+        const t = N === 1 ? 1 : (T.op(a, b) - 1) / (N - 1);
+        const c = light.map((x, i) => Math.round(x + (dark[i] - x) * t));
+        context.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+        context.fillRect((b - 1) * s, (a - 1) * s, s, s);
+      }
+    }
+  }
+
+  $("form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const N = Number($("size").value);
+    const valid = Number.isInteger(N) && N >= 1 && N <= MAX;
+    $("error").hidden = valid;
+    $("result").hidden = !valid;
+    if (!valid) {
+      $("error").textContent = `1 以上 ${MAX} 以下の整数を入力してください．`;
+      return;
+    }
+    const T = laver(N);
+    const isPower = (N & (N - 1)) === 0;
+    $("summary").textContent =
+      `N = ${N}，第1行の周期は ${T.period(1)} です．` +
+      (isPower
+        ? "N は2の冪なので，左分配律 a ∗ (b ∗ c) = (a ∗ b) ∗ (a ∗ c) が成り立ちます．"
+        : "N は2の冪でないので，左分配律 a ∗ (b ∗ c) = (a ∗ b) ∗ (a ∗ c) は成り立ちません．");
+    const small = N <= MAX_TABLE;
+    $("table").hidden = $("table-note").hidden = !small;
+    $("table-skip").hidden = small;
+    $("table").innerHTML = small ? tableHtml(N, T) : "";
+    drawMap(N, T);
+  });
+})();
+</script>
+</body>
+</html>
