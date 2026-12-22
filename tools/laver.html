@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="/style.css">
 <style>
 .laver-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:1em 0}
-.laver-form input{width:7em;min-height:40px;padding:6px 8px;border:1px solid var(--site-border);border-radius:2px;background:#fff;color:inherit;font:inherit}
+.laver-form input[type=text]{width:14em;max-width:100%;min-height:40px;padding:6px 8px;border:1px solid var(--site-border);border-radius:2px;background:#fff;color:inherit;font:inherit}
 .laver-form button{min-height:40px;padding:6px 16px;border:1px solid #314a67;border-radius:2px;background:#314a67;color:#fff;font:inherit;cursor:pointer}
 #error{color:#a00000}
 .laver-scroll{max-width:100%;max-height:80vh;overflow:auto;border:1px solid var(--site-border);background:#fff}
@@ -20,7 +20,12 @@
 .laver-scroll thead th:first-child{left:0;z-index:2}
 .laver-scroll td.top{font-weight:700}
 .laver-scroll td.period{border-left:1px solid var(--site-border)}
-#map{display:block;width:100%;max-width:640px;height:auto;image-rendering:pixelated;border:1px solid var(--site-border)}
+.laver-form label.check{display:inline-flex;align-items:center;gap:6px}
+.laver-scroll td.bad{background:#f3c0bb;color:#a00000}
+.laver-list{display:flex;flex-wrap:wrap;gap:24px 20px;align-items:flex-start}
+.laver-item{flex:1 1 300px;min-width:0;max-width:640px}
+.laver-item h2{margin:0 0 .4em}
+.laver-item canvas{display:block;width:100%;height:auto;image-rendering:pixelated;border:1px solid var(--site-border)}
 </style>
 </head><body id="top"><header class="site-header"><a class="site-brand" href="/"><img src="/images/header.png" alt="ホーム"></a><nav class="site-nav" aria-label="メインナビゲーション"><a href="/">ホーム</a><a href="/materials.html">資料</a><a href="/updates.html">更新履歴</a><a href="/about.html">このサイトについて</a><a href="/links.html">リンク</a></nav>
 </header>
@@ -33,20 +38,16 @@
 </ul>
 <form class="laver-form" id="form" novalidate>
 <label for="size">サイズ <i>N</i></label>
-<input id="size" type="number" inputmode="numeric" min="1" max="1024" step="1" value="8">
+<input id="size" type="text" autocomplete="off" value="4, 8, 16" aria-describedby="size-help">
 <button type="submit">表示</button>
-<span>（1 以上 1024 以下）</span>
+<label class="check"><input id="mod" type="checkbox" checked>最小のサイズ <i>M</i> を法として表示（射影）</label>
 </form>
+<p id="size-help">1 以上 1024 以下の整数を，カンマか空白で区切って6個まで入力できます．</p>
 <p id="error" role="alert" hidden></p>
 <section id="result" hidden>
-<p id="summary" aria-live="polite"></p>
-<h2>表</h2>
-<p id="table-note">行 <i>a</i>，列 <i>b</i> の値が <i>a</i> ∗ <i>b</i> です．値 <i>N</i> は太字で示します．</p>
-<p id="table-skip" hidden>サイズが 128 を超えるため，数値の表は省略します．</p>
-<div class="laver-scroll" id="table" tabindex="0" role="region" aria-label="Laver table の数値"></div>
-<h2>色分け図</h2>
-<p>左上が 1 ∗ 1 で，下へ行 <i>a</i>，右へ列 <i>b</i> が増えます．値が大きいほど濃い色です．</p>
-<canvas id="map" role="img" aria-label="Laver table の色分け図"></canvas>
+<p>図も表も，下へ行 <i>a</i>，右へ列 <i>b</i> が増え，マス目が <i>a</i> ∗ <i>b</i> です．図は値が大きいほど濃い色です．表の太字は最大の値（<i>N</i>，法 <i>M</i> で表示中は <i>M</i>）です．</p>
+<p id="mod-note">各値を <i>M</i> で割った余り（0 は <i>M</i> と書く）で表示しています．射影 <i>x</i> ↦ <i>x</i> mod <i>M</i> が準同型なら，大きい表は <i>M</i> の表を縦横に敷き詰めたものになります．図の線は <i>M</i> ごとの区切りで，<i>M</i> の表と食い違うマスは赤で示します．</p>
+<div class="laver-list" id="list" aria-live="polite"></div>
 </section>
 </main>
 <footer class="site-footer">© 2026 Ud.afhal</footer>
@@ -56,6 +57,7 @@
   "use strict";
   const MAX = 1024;
   const MAX_TABLE = 128;
+  const MAX_COUNT = 6;
   const $ = (id) => document.getElementById(id);
 
   // 下の行から順に，各行の1周期分だけを求める．
@@ -71,62 +73,131 @@
     return { op, period: (a) => rows[a].length };
   }
 
-  function tableHtml(N, T) {
+  // 1 以上 M 以下の代表元をとる剰余．
+  const residue = (x, M) => ((x - 1) % M) + 1;
+
+  // 1つの表の表示内容．M が null でなければ M を法とした値にし，M の表との食い違いを数える．
+  function makeView(N, M, base) {
+    const T = laver(N);
+    const top = M || N;
+    const value = (a, b) => (M ? residue(T.op(a, b), M) : T.op(a, b));
+    const bad = (a, b) => M !== null && value(a, b) !== base.op(residue(a, M), residue(b, M));
+    let badCount = 0;
+    if (M) {
+      for (let a = 1; a <= N; a++) for (let b = 1; b <= N; b++) if (bad(a, b)) badCount++;
+    }
+    return { N, M, top, value, bad, badCount, period: T.period };
+  }
+
+  function tableHtml(view) {
+    const { N, M, top, value, bad, period } = view;
     const out = ['<table><thead><tr><th scope="col">∗</th>'];
     for (let b = 1; b <= N; b++) out.push(`<th scope="col">${b}</th>`);
-    out.push('<th scope="col">周期</th></tr></thead><tbody>');
+    out.push(`<th scope="col">${M && M < N ? "元の周期" : "周期"}</th></tr></thead><tbody>`);
     for (let a = 1; a <= N; a++) {
       out.push(`<tr><th scope="row">${a}</th>`);
       for (let b = 1; b <= N; b++) {
-        const v = T.op(a, b);
-        out.push(v === N ? `<td class="top">${v}</td>` : `<td>${v}</td>`);
+        const v = value(a, b);
+        const names = [v === top ? "top" : "", bad(a, b) ? "bad" : ""].filter(Boolean).join(" ");
+        out.push(names ? `<td class="${names}">${v}</td>` : `<td>${v}</td>`);
       }
-      out.push(`<td class="period">${T.period(a)}</td></tr>`);
+      out.push(`<td class="period">${period(a)}</td></tr>`);
     }
     out.push("</tbody></table>");
     return out.join("");
   }
 
-  function drawMap(N, T) {
+  function drawMap(canvas, view) {
     // 小さい表でも境目がぼけないよう，1マスを整数倍の大きさで描く．
+    const { N, M, top, value, bad } = view;
     const s = Math.max(1, Math.floor(1024 / N));
-    const canvas = $("map");
     canvas.width = canvas.height = N * s;
     const context = canvas.getContext("2d");
     const light = [250, 244, 236];
     const dark = [30, 48, 76];
     for (let a = 1; a <= N; a++) {
       for (let b = 1; b <= N; b++) {
-        const t = N === 1 ? 1 : (T.op(a, b) - 1) / (N - 1);
-        const c = light.map((x, i) => Math.round(x + (dark[i] - x) * t));
+        const t = top === 1 ? 1 : (value(a, b) - 1) / (top - 1);
+        const c = bad(a, b) ? [200, 40, 30] : light.map((x, i) => Math.round(x + (dark[i] - x) * t));
         context.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
         context.fillRect((b - 1) * s, (a - 1) * s, s, s);
       }
     }
+    if (M && M < N && M * s >= 32) {
+      context.fillStyle = "#e07a10";
+      for (let k = M; k < N; k += M) {
+        context.fillRect(k * s - 4, 0, 8, N * s);
+        context.fillRect(0, k * s - 4, N * s, 8);
+      }
+    }
+  }
+
+  function describe(view, mod, M) {
+    const { N, badCount } = view;
+    const power = (N & (N - 1)) === 0;
+    let text = `第1行の周期は ${view.period(1)}．左分配律は${power ? "成り立ちます" : "成り立ちません"}．`;
+    if (mod && N !== M) {
+      if (N % M !== 0) text += `${M} は ${N} を割り切らないので，元の値のまま表示しています．`;
+      else if (badCount === 0) text += `mod ${M} は，サイズ ${M} の表への準同型です．`;
+      else text += `mod ${M} は準同型ではありません（${N * N} マス中 ${badCount} マスが食い違い）．`;
+    }
+    return text;
+  }
+
+  function parseSizes(text) {
+    const parts = text.normalize("NFKC").split(/[\s,、]+/).filter(Boolean);
+    if (!parts.length || !parts.every((x) => /^\d+$/.test(x))) return null;
+    const sizes = [...new Set(parts.map(Number))];
+    return sizes.length <= MAX_COUNT && sizes.every((N) => N >= 1 && N <= MAX) ? sizes : null;
+  }
+
+  function show() {
+    const sizes = parseSizes($("size").value);
+    $("error").hidden = sizes !== null;
+    $("result").hidden = sizes === null;
+    if (sizes === null) {
+      $("error").textContent = `1 以上 ${MAX} 以下の整数を，${MAX_COUNT}個以内で入力してください．`;
+      return;
+    }
+    const M = Math.min(...sizes);
+    const mod = $("mod").checked && sizes.length > 1;
+    const base = laver(M);
+    $("mod-note").hidden = !mod;
+    $("list").replaceChildren(...sizes.map((N) => {
+      const view = makeView(N, mod && N % M === 0 ? M : null, base);
+      const item = document.createElement("section");
+      item.className = "laver-item";
+      const title = document.createElement("h2");
+      title.textContent = `N = ${N}` + (view.M && N !== M ? `（mod ${M}）` : "");
+      const canvas = document.createElement("canvas");
+      canvas.setAttribute("role", "img");
+      canvas.setAttribute("aria-label", `${title.textContent} の色分け図`);
+      drawMap(canvas, view);
+      const note = document.createElement("p");
+      note.textContent = describe(view, mod, M);
+      item.append(title, canvas, note);
+      if (N <= MAX_TABLE) {
+        const box = document.createElement("div");
+        box.className = "laver-scroll";
+        box.tabIndex = 0;
+        box.setAttribute("role", "region");
+        box.setAttribute("aria-label", `${title.textContent} の数値の表`);
+        box.innerHTML = tableHtml(view);
+        item.append(box);
+      } else {
+        note.textContent += `サイズが ${MAX_TABLE} を超えるため，数値の表は省略します．`;
+      }
+      return item;
+    }));
   }
 
   $("form").addEventListener("submit", (event) => {
     event.preventDefault();
-    const N = Number($("size").value);
-    const valid = Number.isInteger(N) && N >= 1 && N <= MAX;
-    $("error").hidden = valid;
-    $("result").hidden = !valid;
-    if (!valid) {
-      $("error").textContent = `1 以上 ${MAX} 以下の整数を入力してください．`;
-      return;
-    }
-    const T = laver(N);
-    const isPower = (N & (N - 1)) === 0;
-    $("summary").textContent =
-      `N = ${N}，第1行の周期は ${T.period(1)} です．` +
-      (isPower
-        ? "N は2の冪なので，左分配律 a ∗ (b ∗ c) = (a ∗ b) ∗ (a ∗ c) が成り立ちます．"
-        : "N は2の冪でないので，左分配律 a ∗ (b ∗ c) = (a ∗ b) ∗ (a ∗ c) は成り立ちません．");
-    const small = N <= MAX_TABLE;
-    $("table").hidden = $("table-note").hidden = !small;
-    $("table-skip").hidden = small;
-    $("table").innerHTML = small ? tableHtml(N, T) : "";
-    drawMap(N, T);
+    show();
+  });
+  // 表示したあとは，チェックの切り替えをすぐ反映する．
+  $("mod").addEventListener("change", () => {
+    if (!$("result").hidden) show();
   });
 })();
 </script>
