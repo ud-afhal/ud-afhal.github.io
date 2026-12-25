@@ -176,7 +176,6 @@ h2 button.more-btn { vertical-align:middle; margin-left:4px; }
 // ---------- 設定 ----------
 const BRANCH = "main";
 const FMT = { w:125, h:88, mm:[297,210], cell:2.37, zone:[107,2,123,12] };   // A4 横向き（Core/Model.swift の PaperFormat.a4Landscape）
-const SYMBOLS = ["Γ","Δ","Θ","Λ","Ξ","Π","Σ","Υ","Φ","Ψ","Ω"];
 const conf = {
   get repo() { return localStorage.getItem("pa.repo") || ""; },
   get token() { return localStorage.getItem("pa.token") || ""; },
@@ -290,6 +289,7 @@ function popMenu(anchor, html) {
 // 編成はブラウザで行う: 入力（raw・corrections.json・pins.json・settings.json）から
 // engine.js でノートを作り、保存のときに入力と manifest（出力）を 1 つのコミットで書く。iPad のアプリはオフライン時の暫定版。
 const E = window.PenEngine, R = window.PenRender;
+const SYMBOLS = E.SYMBOLS;   // バインダの記号（ギリシャ文字の大文字と、O・I を除くラテン文字の大文字）
 const INPUTS = [["corrections.json", "corr"], ["pins.json", "pins"], ["settings.json", "settings"], ["documents.json", "docs"]];
 const L = {
   head: null, files: new Map(),          // 正規化したパス → { path, sha }
@@ -579,9 +579,9 @@ function describe(c) {
   if (c.confirmedThrough) return `宣言を確定済みにする（取り込み ${c.confirmedThrough} まで）`;
   if (c.unsure) return `自信のない宣言（${fmtTime(keyTime(c.unsure))}）${c.reason ? `: ${c.reason}` : ""}`;
   if (c.command && c.read === "none") return `宣言を取り消す（${fmtTime(keyTime(c.command))}）`;
-  if (c.command) return `読み直し: ${c.read}`;
-  if (c.newBinder) return `${c.symbol} を新しいバインダに（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))} 以降）`;
-  if (c.write) return `${c.write === "close" ? "ノートを閉じる" : c.write === "check" ? "チェック" : c.write}（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))}）`;
+  if (c.command) return `読み直し: ${E.canonDecl(c.read)}`;
+  if (c.newBinder) return `${E.canonDecl(c.symbol)} を新しいバインダに（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))} 以降）`;
+  if (c.write) return `${c.write === "close" ? "ノートを閉じる" : c.write === "check" ? "チェック" : E.canonDecl(c.write)}（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))}）`;
   if (c.split) { const x = findPage(c.before); return x ? `${x.note.title} の ${x.idx + 1} 枚目の途中から新しいページ` : "ここから新しいページ"; }
   if (c.join) return "ここで紙を分けない";
   return "";
@@ -737,7 +737,7 @@ function downloadSending(id, format) {
 function findPage(key) {
   const x = locate(L.notes, key); return x ? { note: x.n, page: x.p, idx: x.i } : null;
 }
-// バインダの記号（紙に書いて指定する Γ Δ Θ …）。名前を変えても記号がわかるように、名前の前に出す
+// バインダの記号（紙に書いて指定する Γ Δ … A B …）。名前を変えても記号がわかるように、名前の前に出す
 function symTag(b) { return b?.kind === "lettered" && b.symbol ? `<span class="sym" title="ペンで書く記号">${esc(b.symbol)}</span>` : ""; }
 function renderTree() {
   const pend = n => (n.pending || []).length;
@@ -878,7 +878,9 @@ function joinAction(n, i) {
   if (ev) return { label: `この紙の${ev.kind === "check" ? "チェック" : "番号"}を宣言ではなく筆記として扱います`, run: () => { staged.add.push({ command: ev.key, read: "none" }); } };
   return null;
 }
-const isDecl = v => v === "close" || v === "check" || /^[ΓΔΘΛΞΠΣΥΦΨΩ]?\d{1,4}$/.test(v);
+const isDecl = v => v === "close" || E.isDeclaration(v);
+/** 宣言として受け取れない入力への説明 */
+const declHint = (v, examples) => /^[OI]\d/i.test(v) ? "O・I は 0・1 と見分けられないので、記号に使えません" : /^[a-z]\d/.test(v) ? "記号は大文字で入れてください（例: A3）" : `例: ${examples}`;
 function localISO(d) {
   const p = x => String(x).padStart(2, "0"), o = -d.getTimezoneOffset(), sg = o >= 0 ? "+" : "-";
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sg}${p(Math.floor(Math.abs(o) / 60))}:${p(Math.abs(o) % 60)}`;
@@ -919,7 +921,7 @@ function viewDeclCheck(r, unsure, evs) {
     h += `<table><tr><th></th><th>日時</th><th>今の読み</th><th></th></tr>`;
     for (const x of unsure) {
       const e = evs.find(y => y.key === x.key);
-      const cur = declRead(e), cands = (x.item.candidates || []).filter(v => v && v !== cur);
+      const cur = declRead(e), cands = (x.item.candidates || []).map(E.canonDecl).filter(v => v && v !== cur);
       h += `<tr${x.answered ? ` style="opacity:.45"` : ""}><td>${prevSVG(e?.preview, true)}</td><td style="white-space:nowrap">${esc(fmtTime(keyTime(x.key)))}</td>`;
       h += `<td>${cur ? `<b>${esc(llmLabel(cur))}</b>` : `<span class="mute">${esc(e ? declLabel(e) : "（読めない）")}</span>`}${x.answered ? ` <span class="mute" style="font-size:12px">答えた</span>` : ""}${x.item.reason ? `<div class="mute" style="font-size:12px">${esc(x.item.reason)}</div>` : ""}</td><td>`;
       if (cur && !x.answered) h += `<button data-read="${esc(x.key)}" data-v="${esc(cur)}">この読みでよい（${esc(llmLabel(cur))}）</button>`;
@@ -973,8 +975,11 @@ function readUI(anchor, value, alternatives = [], withNone = true) {
   const digits = [value, ...(alternatives || [])].map(v => v && E.splitDecl(v)).find(x => x && x[1] !== "")?.[1];
   if (digits) {
     const cur = value && E.splitDecl(value)?.[0] || "";
-    h += `<div class="keys" title="数字 ${esc(digits)} はそのままで、記号だけを替える"><span class="mute" style="font-size:12px;align-self:center">記号を変える:</span>${["", ...SYMBOLS].map(x => {
-      const v = x + digits; return `<button data-read="${esc(anchor)}" data-v="${esc(v)}"${v === value ? " disabled" : ""}>${x ? esc(v) : `記号なし（${esc(digits)}）`}</button>`; }).join("")}</div>`;
+    const symBtn = x => { const v = x + digits; return `<button data-read="${esc(anchor)}" data-v="${esc(v)}"${v === value ? " disabled" : ""}>${x ? esc(v) : `記号なし（${esc(digits)}）`}</button>`; };
+    // ラテン文字は、もうバインダのあるものと今の読みだけをすぐ出し、残りは畳む
+    const shown = new Set([cur, ...L.binders.map(b => b.symbol)]);
+    h += `<div class="keys" title="数字 ${esc(digits)} はそのままで、記号だけを替える"><span class="mute" style="font-size:12px;align-self:center">記号を変える:</span>${["", ...E.GREEK, ...E.LATIN.filter(x => shown.has(x))].map(symBtn).join("")}</div>`;
+    h += `<details class="more" style="margin:0"><summary>ほかのアルファベット</summary><div class="keys">${E.LATIN.filter(x => !shown.has(x)).map(symBtn).join("")}</div></details>`;
   }
   // 数字の行: 記号はそのままで、数字だけを替える（前後の番号はすぐ選べる。ほかは数字のキーで打ち直す）
   {
@@ -1026,7 +1031,7 @@ function llmCell(ev, turn = 0, gray = true) {
   const early = gray ? LLM.earlierFlags(items) : items.map(() => false);
   return items.map((x, i) => { const s = x.writerPoints((llmRotation(ev) + turn) % 360, L.res.format); if (early[i]) s.gray = true; return s; });
 }
-const llmPrev = ev => ev && /^([ΓΔΘΛΞΠΣΥΦΨΩ])?\d{1,4}$/.test(ev.read || "") ? ev.read : null;
+const llmPrev = ev => ev && ev.read !== "check" && E.isDeclaration(ev.read) ? ev.read : null;
 /** 時刻順の宣言 evs の [a, b) を 1 枚の表にして聞く。答えはマスごと（No.1 が evs[a]） */
 async function llmAskSheet(evs, a, b) {
   const common = { key: llmConf.key, model: llmConf.model, fallbacks: llmConf.fallbacks, resolution: llmConf.resolution,
@@ -1680,7 +1685,7 @@ document.addEventListener("click", async ev => {
       }
       if (d.act === "declare") {
         const v = ($("#declV").value || $("#declIn").value).trim();
-        if (!isDecl(v)) return toast("例: close・check・01・Γ01・Γ3・12");
+        if (!isDecl(v)) return toast(declHint(v, "close・check・01・Γ01・A3・12"));
         if (!at) return; return stage({ before: at, write: v });
       }
       const j = joinAction(n, i); if (!j) return;
@@ -1750,7 +1755,7 @@ document.addEventListener("click", async ev => {
     return stage({ before: d.llmTwo, write: r.earlier });
   }
   if (d.read) { const v = d.v || document.querySelector(`[data-read-in="${CSS.escape(d.read)}"]`).value.trim();
-    if (!(v === "none" || v === "check" || /^([ΓΔΘΛΞΠΣΥΦΨΩ])?\d{1,4}$/.test(v) && /\d/.test(v))) return toast("例: Σ3・01・check・none");
+    if (!(v === "none" || E.isDeclaration(v))) return toast(declHint(v, "Σ3・A3・01・check・none"));
     // 同じ宣言への未保存の読みの訂正は、新しいものに置き換える（記号を何度か替えても 1 件）
     staged.add = staged.add.filter(c => !(c.command === d.read && c.read != null));
     staged.add.push({ command: d.read, read: v });
@@ -1782,7 +1787,7 @@ document.addEventListener("click", async ev => {
     if (d.now === "close") return stage({ time: at, write: "close" });
     if (d.now === "check") return stage({ time: at, write: "check" });
     const v = (prompt("この時刻から始めるノート（01 で新しい正式ノート、Γ01 で Γ の新しいノート、Γ3 で Γ の 3 番目に戻る）", "01") || "").trim();
-    if (!v) return; if (!isDecl(v) || v === "close" || v === "check") return toast("例: 01・Γ01・Γ3");
+    if (!v) return; if (!isDecl(v) || v === "close" || v === "check") return toast(declHint(v, "01・Γ01・A3"));
     return stage({ time: at, write: v });
   }
 });

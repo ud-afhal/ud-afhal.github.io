@@ -8,7 +8,7 @@ const LLM = require("../tools/penarchive-llm.js");
 const answer = o => ({ candidates: [{ content: { parts: [{ text: typeof o === "string" ? o : JSON.stringify(o) }] } }] });
 
 test("番号をキーにした答えを、番号の順の配列にする（抜け・形の違う答え・自信なしの印）", () => {
-  const r = LLM.parseResponse(answer({ "3": "Δ6", "1": "Σ 01", "4": "A6", "5": "Π02?", "9": "1" }), 5);
+  const r = LLM.parseResponse(answer({ "3": "Δ6", "1": "Σ 01", "4": "O6", "5": "Π02?", "9": "1" }), 5);
   assert.deepEqual(r[0], { read: "Σ01", sure: true });
   assert.match(r[1].error, /番号がありません/);
   assert.deepEqual(r[2], { read: "Δ6", sure: true });
@@ -209,4 +209,19 @@ test("placeCell は灰色の印を保つ", () => {
   const out = LLM.placeCell([a, b], 10);
   assert.equal(out[0].gray, true);
   assert.equal(out[1].gray, undefined);
+});
+
+test("アルファベットの記号: O・I のほかの大文字を読みとして受け取る。Υ は Y とみなす", () => {
+  const E = require("../tools/penarchive-engine.js");
+  const r = LLM.parseResponse(answer({ "1": "A01", "2": "D1?", "3": "I3", "4": "Υ4", "5": "X3>Z2", "6": "x>B8", "7": "a3" }), 7);
+  assert.deepEqual(r[0], { read: "A01", sure: true });
+  assert.deepEqual(r[1], { read: "D1", sure: false });
+  assert.match(r[2].error, /宣言の形ではない/);
+  assert.deepEqual(r[3], { read: "Y4", sure: true });
+  assert.deepEqual(r[4], { read: "Z2", sure: true, earlier: "X3" });
+  assert.deepEqual(r[5], { read: "B8", sure: true, earlier: null, cancelled: true });
+  assert.match(r[6].error, /宣言の形ではない/);
+  // 説明に出す記号は、編成エンジンが受け取る記号と同じ
+  for (const p of [LLM.buildPrompt({ count: 1 }), LLM.buildPrompt({ count: 3, turns: 3 })])
+    assert.ok(p.includes(E.GREEK.join(" ")) && p.includes(E.LATIN.join(" ")));
 });

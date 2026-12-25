@@ -171,3 +171,36 @@ test("自信のない宣言の印（unsure）は、編成も commands/ も変え
   assert.equal(organize(S, [{ unsure: 3 }]).invalid.length, 1);
   assert.equal(organize(S, [{ unsure: key, candidates: ["x"] }]).invalid.length, 1);
 });
+
+test("アルファベットの記号: O・I のほかの大文字でもバインダを作り、ギリシャ文字のバインダとは別になる", () => {
+  assert.equal(E.LATIN.length, 24);
+  for (const x of E.SYMBOLS) assert.ok(E.isDeclaration(x + "01"), x);
+  for (const v of ["O1", "I1", "a1", "A", "AB1", "1A"]) assert.ok(!E.isDeclaration(v), v);
+  const { S, body, pause } = strokes();
+  for (const y of [15, 30, 45, 60]) { body(y, 3); pause(60000); }
+  const at = k => S[k * 3].id;
+  const r = organize(S, [{ before: at(0), write: "D01" }, { before: at(1), write: "Δ01" }, { before: at(2), write: "D2" }, { before: at(3), write: "O1" }]);
+  const of = s => r.notes.filter(n => n.manifest.symbol === s).map(n => n.manifest.pages.map(p => p.strokes.length));
+  assert.deepEqual(of("Δ"), [[3]]);
+  assert.equal(of("D").length, 1);
+  assert.equal(of("D")[0].length, 2);
+  assert.equal(r.notes.filter(n => n.manifest.kind === "lettered").length, 2);
+});
+
+test("前に Υ と書いた訂正は Y（ワイ）として扱い、Y と書いた宣言と同じバインダになる。ID・題名・ページは変わらない", () => {
+  const { S, body, pause } = strokes();
+  for (const y of [15, 30, 45, 60]) { body(y, 3); pause(60000); }
+  const at = k => S[k * 3].id;
+  const items = (a, b) => [{ before: at(0), write: a + "01" }, { before: at(1), write: a + "2" }, { before: at(2), write: b + "3" }, { before: at(3), symbol: a, newBinder: true }, { before: at(3), write: b + "01" }];
+  const shape = r => r.notes.map(n => { const m = n.manifest; return [m.id, m.binder, m.symbol, m.title, m.pages.map(p => [p.id, p.number, p.strokes])]; });
+  const old = organize(S, items("Υ", "Υ"));
+  assert.deepEqual(old.invalid, []);
+  assert.deepEqual(shape(old), shape(organize(S, items("Y", "Y"))));
+  assert.deepEqual(shape(old), shape(organize(S, items("Υ", "Y"))));
+  assert.deepEqual([...new Set(old.notes.map(n => n.manifest.symbol).filter(Boolean))], ["Y"]);
+  assert.deepEqual(old.notes.flatMap(n => n.manifest.events).map(e => e.read).filter(v => /Υ/.test(v)), []);
+  // 付けた題名は、記号を替えても残る
+  const b = old.notes.find(n => n.manifest.symbol === "Y").manifest.binder;
+  const named = organize(S, [...items("Υ", "Y"), { binder: b, title: "集合論" }]);
+  assert.equal(named.notes.find(n => n.manifest.binder === b).manifest.binderTitle, "集合論");
+});
