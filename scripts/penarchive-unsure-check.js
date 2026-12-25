@@ -1,5 +1,6 @@
 // 「宣言の確認」（自信のない宣言の印 unsure）を本物のブラウザで確かめる。偽の GitHub（メモリの中）と合成の筆跡だけを使う。
 // - 確認待ちの取り込みに unsure の印があると、要確認の最初に「宣言の確認」として出る（タブの数にも入る）
+// - 確かめる宣言の前後のページの筆跡が、そこで見られる（ノートの表示には出ない）
 // - 読みを選ぶと、その取り込みの {"confirmed": …} が足され、その取り込みのページがノートに出る
 // - 保存すると、corrections.json に読みの訂正と確定の印が入り、commands/ には unsure の印が入らない
 //
@@ -83,6 +84,23 @@ async function main() {
     assert.ok(!(await page.isVisible(`button[data-read="${lib.key}"][data-v="check"]:has-text("この読みでよい")`)), "読んでいない宣言に「この読みでよい」が出た");
     assert.ok(await page.isVisible(`button[data-read="${lib.key}"][data-v="7"]`), "候補の読みが出ていない");
     step("確認待ちの取り込みの自信のない宣言が、要確認の最初に出る（数 1）");
+    // 宣言の前のページ（確定した取り込みの 3 画）と、あとのページ（確認待ちの 4 画 + 橙の宣言 1 画）
+    const cards = page.locator(".declPages .card");
+    assert.equal(await cards.count(), 2);
+    assert.match(await cards.nth(0).textContent(), /宣言の前に書いていたページ/);
+    assert.match(await cards.nth(1).textContent(), /宣言のあとに書いたページ/);
+    assert.equal(await cards.nth(0).locator("polyline").count(), 3);
+    assert.equal(await cards.nth(1).locator("polyline").count(), 5);
+    assert.equal(await cards.nth(1).locator('polyline[stroke="#d9480f"]').count(), 1, "確かめる宣言が橙になっていない");
+    assert.equal(await pagesShown(), before, "確認待ちのページがノートの表示に出た");
+    const w0 = (await cards.nth(1).boundingBox()).width;
+    await cards.nth(1).click();
+    assert.ok((await cards.nth(1).boundingBox()).width > w0 * 1.5, "押しても拡大しない");
+    await cards.nth(1).click();
+    await page.click(`button[data-decl-pages="${lib.key}"]`); assert.equal(await cards.count(), 0);
+    await page.click(`button[data-decl-pages="${lib.key}"]`); assert.equal(await cards.count(), 2);
+    assert.deepEqual(await page.evaluate(() => staged.add), [], "ページを見ただけで訂正が付いた");
+    step("確かめる宣言の前後のページが見られ、押すと拡大する（ノートの表示には出ない）");
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
 
     await page.click(`button[data-read="${lib.key}"][data-v="7"]`);

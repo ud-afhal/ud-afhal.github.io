@@ -72,6 +72,8 @@ h2 button { font-size:15px; }
 .card.picked { border-color:var(--acc); }
 .card.drop { border-color:var(--acc); border-right-width:6px; }
 .card .cap { display:flex; justify-content:space-between; align-items:center; font-size:14px; margin-top:6px; padding:0 2px; }
+.declPages { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap:14px; max-width:1000px; margin-top:6px; }
+.declPages .card.zoom { grid-column:1 / -1; }
 .tag { font-size:11px; background:var(--accSoft); color:var(--acc); border-radius:5px; padding:1px 6px; margin-left:6px; font-weight:600; }
 svg.page { width:100%; height:auto; display:block; background:#fff; border-radius:6px; border:1px solid #e5e5ea; }
 .detail { display:flex; gap:22px; align-items:flex-start; }
@@ -422,14 +424,49 @@ function confirmIfAnswered(key) {
   return r;
 }
 // 確認待ちの取り込みも含めて編成したときの、紙に書いた宣言（宣言の確認に使う。表示・manifest には使わない）
-let waitEvOf = null, waitEv = null;
+let waitEvOf = null, waitEv = null, waitNotes = null;
 function waitingEvents() {
   if (waitEvOf === orgKey && waitEv) return waitEv;
   const res = organizeWith(effectiveItems(), L.effPins || L.pins, effectiveSettings(), true);
   const m = new Map();
   for (const { manifest: n } of res.notes) for (const e of n.events || []) if (e.source !== "virtual" && e.strokes?.length && !m.has(e.key)) m.set(e.key, e);
+  waitNotes = res.notes.map(x => x.manifest);
   waitEvOf = orgKey; return waitEv = m;
 }
+/** 宣言 key の前後のページ [{ label, n, i, p, hot }]。読みに迷った宣言を、書いた中身から判断するために見せる（見るだけで、訂正の操作は付けない）。
+ *  今の読みに引きずられないように、筆記の時刻の順で、宣言の直前に書いた画のページと、直後に書いた画のページを取る */
+let declPageMap = null, declPageMapOf = null;
+function declPages(key) {
+  let notes = L.notes, e = eventOf(key);
+  if (!e?.strokes?.length) { e = waitingEvents().get(key); notes = waitNotes; }
+  if (!e) return [];
+  if (declPageMapOf !== notes) {
+    const at = new Map(), ids = new Set();
+    for (const n of notes) {
+      n.pages.forEach((p, i) => { for (const id of p.strokes || []) { at.set(id, { n, i, p }); ids.add(id); } });
+      for (const x of n.events || []) for (const id of x.strokes || []) ids.add(id);
+    }
+    declPageMap = { at, ids: [...ids].sort() }; declPageMapOf = notes;
+  }
+  const { at, ids } = declPageMap, own = new Set(e.strokes);
+  const first = ids.findIndex(id => own.has(id)), last = ids.findLastIndex(id => own.has(id));
+  // 直前はほかの宣言を飛ばして探す。直後がほかの宣言なら、この宣言のページには何も書いていない
+  let b = first - 1; while (b >= 0 && !at.has(ids[b])) b--;
+  const before = at.get(ids[b]) || null, after = at.get(ids[last + 1]) || null;
+  const out = [];
+  if (before && before.p !== after?.p) out.push({ label: "宣言の前に書いていたページ", ...before, hot: null });
+  if (after) out.push({ label: before?.p === after.p ? "宣言の前後に書いたページ" : "宣言のあとに書いたページ", ...after, hot: own });
+  return out;
+}
+function declPagesHTML(key) {
+  const ps = declPages(key);
+  if (!ps.some(x => x.hot)) ps.push(null);
+  return `<div class="declPages">${ps.map(x => x
+    ? `<div class="card" data-decl-zoom title="押すと拡大・縮小"><div class="cap" style="margin:0 0 6px"><b>${x.label}</b></div>${pageSVG(x.p, L.strokes, undefined, 0, [...zoneMarks(x.n, x.p), ...(x.hot || [])], Infinity, x.hot)}<div class="cap mute"><span>今の読みでは ${esc(x.n.title)} の ${x.i + 1} 枚目</span><span>${esc(fmtTime(keyTime(x.p.strokes[0])))}</span></div></div>`
+    : `<p class="mute" style="font-size:13px">この宣言のあとには、次の宣言まで何も書いていません。</p>`).join("")}</div>`;
+}
+/** 宣言のページを開く・閉じるボタン。絵は開いたときに作る（open: はじめから開いておく） */
+const declPagesUI = (key, open = false) => `<button class="link" data-decl-pages="${esc(key)}" aria-expanded="${open}">${open ? "ページを隠す" : "ページを見る"}</button><div data-decl-box>${open ? declPagesHTML(key) : ""}</div>`;
 const UNCONFIRMED_MSG = "このページの取り込みは、宣言の確認待ちです（宣言が確定してから、分ける・重ねるなどをしてください）";
 const effectiveSettings = () => staged.settings ? { ...(L.settings || {}), ...staged.settings } : L.settings;
 /** 宣言が確定した取り込みだけ（表示・要確認・manifest に使う）。印のないライブラリではすべて。
@@ -516,9 +553,10 @@ function locate(notes, key) {
 function rotate(x, y, rot, w, h) {
   switch (rot) { case 90: return [y, w - x]; case 180: return [w - x, h - y]; case 270: return [h - y, x]; default: return [x, y]; }
 }
+// hot: 目立たせる画（宣言の確認で、確かめる宣言を橙にする）
 // そのページを始めた宣言の、信号ゾーンに書いた筆跡（render.js の commandStrokes と同じ）。ページの絵には入れず、灰色で重ねる
 function zoneMarks(n, page) { return (n?.events || []).filter(e => e.page === page.id && e.source !== "virtual").flatMap(e => e.strokes || []); }
-function pageSVG(page, strokes, rot = page.orientation || 0, from = 0, marks = [], to = Infinity) {
+function pageSVG(page, strokes, rot = page.orientation || 0, from = 0, marks = [], to = Infinity, hot = null) {
   const [pw, ph] = FMT.mm; const ww = rot % 180 ? ph : pw, wh = rot % 180 ? pw : ph;
   const tp = (cx, cy) => rotate(cx * FMT.cell, cy * FMT.cell, rot, pw, ph);
   const tr = (x, y) => tp(x / 100, y / 100);   // raw の座標はセルの 1/100（Core/RawStore.swift）
@@ -527,9 +565,9 @@ function pageSVG(page, strokes, rot = page.orientation || 0, from = 0, marks = [
   s += `<rect x="${Math.min(a[0], b[0]).toFixed(1)}" y="${Math.min(a[1], b[1]).toFixed(1)}" width="${Math.abs(a[0]-b[0]).toFixed(1)}" height="${Math.abs(a[1]-b[1]).toFixed(1)}" fill="none" stroke="#bbb" stroke-width="0.3" stroke-dasharray="1 1"/>`;
   s += `<g fill="none" stroke-linecap="round" stroke-linejoin="round">`;
   const own = new Set(page.strokes || []);
-  for (const id of marks) {
+  for (const id of new Set(marks)) {
     const st = strokes?.get(id); if (!st || !st.x?.length || own.has(id)) continue;
-    s += `<polyline points="${st.x.map((x, i) => tr(x, st.y[i]).map(v => v.toFixed(2)).join(",")).join(" ")}" stroke="#666" stroke-width="0.35"/>`;
+    s += `<polyline points="${st.x.map((x, i) => tr(x, st.y[i]).map(v => v.toFixed(2)).join(",")).join(" ")}" stroke="${hot?.has(id) ? "#d9480f" : "#666"}" stroke-width="${hot?.has(id) ? 0.7 : 0.35}"/>`;
   }
   (page.strokes || []).forEach((id, k) => {
     const st = strokes?.get(id); if (!st || !st.x?.length) return;
@@ -537,7 +575,7 @@ function pageSVG(page, strokes, rot = page.orientation || 0, from = 0, marks = [
     const w = 0.25 + 0.35 * Math.min(1, Math.max(0, avg));
     const blue = page.addedFrom && id >= page.addedFrom;
     const pts = st.x.map((x, i) => tr(x, st.y[i]).map(v => v.toFixed(2)).join(",")).join(" ");
-    const color = from > 0 && k >= from && k < to ? "#d9480f" : blue ? "#1f4fbf" : "#111";
+    const color = hot?.has(id) || (from > 0 && k >= from && k < to) ? "#d9480f" : blue ? "#1f4fbf" : "#111";
     s += `<polyline points="${pts}" stroke="${color}" stroke-width="${w.toFixed(2)}"/>`;
   });
   return s + `</g></svg>`;
@@ -917,7 +955,7 @@ function viewDeclCheck(r, unsure, evs) {
   let h = `<div style="border-left:3px solid ${open.length ? "#c80" : "#bbb"};padding-left:10px;margin:10px 0 16px">`;
   h += `<div><b>取り込み <code>${esc(r)}</code></b> <span class="mute">宣言 ${evs.length} 件${unsure.length ? `・確かめる宣言 ${open.length} / ${unsure.length} 件` : ""}</span></div>`;
   if (unsure.length) {
-    h += `<p class="mute" style="font-size:13px;margin:4px 0">定期確認が自信を持って読めなかった宣言です。正しい読みを選んでください（今の読みでよければ「この読みでよい」）。すべて答えると、この取り込みの宣言を確定し、続けてこの取り込みのページの要確認を出します。</p>`;
+    h += `<p class="mute" style="font-size:13px;margin:4px 0">定期確認が自信を持って読めなかった宣言です。正しい読みを選んでください（今の読みでよければ「この読みでよい」）。下に、宣言の前後のページを出します（橙が確かめる宣言。押すと拡大）。すべて答えると、この取り込みの宣言を確定し、続けてこの取り込みのページの要確認を出します。</p>`;
     h += `<table><tr><th></th><th>日時</th><th>今の読み</th><th></th></tr>`;
     for (const x of unsure) {
       const e = evs.find(y => y.key === x.key);
@@ -926,11 +964,12 @@ function viewDeclCheck(r, unsure, evs) {
       h += `<td>${cur ? `<b>${esc(llmLabel(cur))}</b>` : `<span class="mute">${esc(e ? declLabel(e) : "（読めない）")}</span>`}${x.answered ? ` <span class="mute" style="font-size:12px">答えた</span>` : ""}${x.item.reason ? `<div class="mute" style="font-size:12px">${esc(x.item.reason)}</div>` : ""}</td><td>`;
       if (cur && !x.answered) h += `<button data-read="${esc(x.key)}" data-v="${esc(cur)}">この読みでよい（${esc(llmLabel(cur))}）</button>`;
       h += readUI(x.key, cur, [...new Set(cands)]) + `</td></tr>`;
+      if (e) h += `<tr><td colspan="4">${declPagesUI(x.key, !x.answered)}</td></tr>`;
     }
     h += `</table>`;
   }
   const rest = evs.filter(e => !unsure.some(x => x.key === e.key));
-  if (rest.length) h += `<details class="more"><summary>${unsure.length ? "ほかの宣言" : "この取り込みの宣言"}（${rest.length}）</summary>${rest.map(e => `<details class="more" style="margin:2px 0 2px 8px"><summary>${prevSVG(e.preview)} <b>${esc(declLabel(e))}</b> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${esc(fmtTime(keyTime(e.key)))}</span></summary>${readUI(e.key, declRead(e))}</details>`).join("")}</details>`;
+  if (rest.length) h += `<details class="more"><summary>${unsure.length ? "ほかの宣言" : "この取り込みの宣言"}（${rest.length}）</summary>${rest.map(e => `<details class="more" style="margin:2px 0 2px 8px"><summary>${prevSVG(e.preview)} <b>${esc(declLabel(e))}</b> <span class="mute" style="font-size:12px">${esc(e.kind)} · ${esc(fmtTime(keyTime(e.key)))}</span></summary>${declPagesUI(e.key)}${readUI(e.key, declRead(e))}</details>`).join("")}</details>`;
   h += `<div class="bar" style="margin-top:6px"><button data-confirm-raw="${esc(r)}" title="宣言を確定済みにして、この取り込みのページの要確認を出します">${open.length ? "残りもこのままで確定する" : "確定済みにする"}</button></div>`;
   return h + `</div>`;
 }
@@ -962,6 +1001,7 @@ function viewPending() {
       h += `<div class="keys">${[0, 90, 180, 270].map(r => `<button data-pend-orient="${esc(q.anchor)}" data-v="${r}">${r}°</button>`).join("")}</div>`;
     if (cmd) h += llmUI(q.anchor) + readUI(q.anchor, q.kind === "unread" ? null : q.value);
     h += `</td></tr>`;
+    if (cmd && eventOf(q.anchor)?.strokes?.length) h += `<tr><td colspan="4">${declPagesUI(q.anchor, q.kind === "unread" && !done)}</td></tr>`;
   }
   return h + `</table>`;
 }
@@ -1607,7 +1647,7 @@ function restore(match) {
 
 // ---------- 操作 ----------
 document.addEventListener("click", async ev => {
-  const t = ev.target.closest("button, [data-note], [data-page], [data-trash-page]"); if (!t) return;
+  const t = ev.target.closest("button, [data-note], [data-page], [data-trash-page], [data-decl-zoom]"); if (!t) return;
   const d = t.dataset;
   if (t.closest("#menu")) closeMenu();
   if (d.tab) { tab = d.tab; sel.page = null; return render(); }
@@ -1645,6 +1685,13 @@ document.addEventListener("click", async ev => {
       staged.add.push(d.bulk === "trash" ? { pageOf: k, exclude: true } : d.bulk === "rot" ? { pageOf: k, orientation: rot } : { pageOf: k, note: to }); }
     picked.clear(); picking = false; renderStaged(); return render();
   }
+  if (d.declPages) {
+    const box = t.nextElementSibling, open = !box.innerHTML;
+    box.innerHTML = open ? declPagesHTML(d.declPages) : "";
+    t.textContent = open ? "ページを隠す" : "ページを見る"; t.setAttribute("aria-expanded", open);
+    return;
+  }
+  if ("declZoom" in d) return t.classList.toggle("zoom");
   if (d.goto) { const [nid, pid] = d.goto.split("|"); tab = "notes"; sel = { note: nid, page: pid }; return render(); }
   if (d.rebind) {
     const t2 = prompt(`この時刻より後に書いた ${d.rebind} を新しいバインダにします（例 2027-04-01 00:00）`, fmtTime(new Date()));
