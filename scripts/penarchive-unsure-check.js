@@ -3,6 +3,7 @@
 // - 確かめる宣言の前後のページの筆跡が、そこで見られる（ノートの表示には出ない）
 // - 読みを選ぶと、その取り込みの {"confirmed": …} が足され、その取り込みのページがノートに出る
 // - 保存すると、corrections.json に読みの訂正と確定の印が入り、commands/ には unsure の印が入らない
+// - 別の紙が混ざった疑いの要確認で、今のページと、分けた場合の 2 枚が見られる
 //
 // 実行: node scripts/penarchive-unsure-check.js
 //   playwright と Chrome / Chromium が要る（browser-check.js と同じ）。
@@ -42,9 +43,11 @@ function library() {
   mk(b, line([113, 3], [113, 7]));            // 宣言の欄に縦棒 1 本（数字の 1 と読める）
   const key = b[0].id;
   t += 5000; body(b, 30, 4);
+  const turn = b.length; t += 10000; body(b, 60, 2);   // 宣言のないまま紙のコードが変わる
+  for (const s of b.slice(turn)) s.page = { ...s.page, page: 2 };
   const raw = (id, strokes) => JSON.stringify({ version: 2, id, importedAt: new Date(strokes[0].t0).toISOString(), source: "offline", timeZone: "Asia/Tokyo", strokes });
   const corr = { items: [{ confirmedThrough: "20261210-001" }, { unsure: key, reason: "縦棒 1 本。1 か、宣言ではないか", candidates: ["7"] }] };
-  return { key, files: { "raw/20261210-001.json": raw("20261210-001", a), "raw/20261211-001.json": raw("20261211-001", b), "corrections.json": JSON.stringify(corr) } };
+  return { key, turn: b[turn].id, files: { "raw/20261210-001.json": raw("20261210-001", a), "raw/20261211-001.json": raw("20261211-001", b), "corrections.json": JSON.stringify(corr) } };
 }
 
 async function main() {
@@ -84,21 +87,21 @@ async function main() {
     assert.ok(!(await page.isVisible(`button[data-read="${lib.key}"][data-v="check"]:has-text("この読みでよい")`)), "読んでいない宣言に「この読みでよい」が出た");
     assert.ok(await page.isVisible(`button[data-read="${lib.key}"][data-v="7"]`), "候補の読みが出ていない");
     step("確認待ちの取り込みの自信のない宣言が、要確認の最初に出る（数 1）");
-    // 宣言の前のページ（確定した取り込みの 3 画）と、あとのページ（確認待ちの 4 画 + 橙の宣言 1 画）
+    // 宣言の前のページ（確定した取り込みの 3 画）と、あとのページ（確認待ちの 6 画 + 橙の宣言 1 画）
     const cards = page.locator(".declPages .card");
     assert.equal(await cards.count(), 2);
     assert.match(await cards.nth(0).textContent(), /宣言の前に書いていたページ/);
     assert.match(await cards.nth(1).textContent(), /宣言のあとに書いたページ/);
     assert.equal(await cards.nth(0).locator("polyline").count(), 3);
-    assert.equal(await cards.nth(1).locator("polyline").count(), 5);
+    assert.equal(await cards.nth(1).locator("polyline").count(), 7);
     assert.equal(await cards.nth(1).locator('polyline[stroke="#d9480f"]').count(), 1, "確かめる宣言が橙になっていない");
     assert.equal(await pagesShown(), before, "確認待ちのページがノートの表示に出た");
     const w0 = (await cards.nth(1).boundingBox()).width;
     await cards.nth(1).click();
     assert.ok((await cards.nth(1).boundingBox()).width > w0 * 1.5, "押しても拡大しない");
     await cards.nth(1).click();
-    await page.click(`button[data-decl-pages="${lib.key}"]`); assert.equal(await cards.count(), 0);
-    await page.click(`button[data-decl-pages="${lib.key}"]`); assert.equal(await cards.count(), 2);
+    await page.click(`button[data-ref="${lib.key}"]`); assert.equal(await cards.count(), 0);
+    await page.click(`button[data-ref="${lib.key}"]`); assert.equal(await cards.count(), 2);
     assert.deepEqual(await page.evaluate(() => staged.add), [], "ページを見ただけで訂正が付いた");
     step("確かめる宣言の前後のページが見られ、押すと拡大する（ノートの表示には出ない）");
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
@@ -120,6 +123,21 @@ async function main() {
     const cmd = files.get("commands/20261211-001.json");
     if (cmd) assert.ok(!cmd.toString().includes('"unsure"'), "commands/ に unsure が入った");
     step("保存すると、読みの訂正と確定の印が corrections.json に入る（commands/ に unsure は入らない）");
+    // 混ざった疑い（紙のコードが変わった）: 今のページと、分けた場合の 2 枚が見られ、実際に分けた結果と画の数が合う
+    const sheet = page.locator('tr:has(> td > button[data-peek="sheet"])').first();
+    assert.equal(await sheet.locator(".card").count(), 3, "混ざった疑いのページが開いていない");
+    if (process.env.SHOT2) await sheet.screenshot({ path: process.env.SHOT2 });
+    const moved = await sheet.locator(".card").nth(0).locator('polyline[stroke="#d9480f"]').count();
+    assert.equal(moved, 2);
+    assert.equal(await sheet.locator(".card").nth(1).locator('polyline:not([stroke="#666"])').count(), 4);
+    assert.equal(await sheet.locator(".card").nth(2).locator("polyline").count(), moved);
+    await sheet.locator("button[data-peek]").click(); assert.equal(await sheet.locator(".card").count(), 0);
+    await sheet.locator("button[data-peek]").click(); assert.equal(await sheet.locator(".card").count(), 3);
+    const n0 = await pagesShown();
+    await page.click("button[data-pend-split]");
+    assert.equal(await pagesShown(), n0 + 1);
+    assert.ok(await page.evaluate(k => L.notes.some(n => n.pages.some(p => p.strokes[0] === k && p.strokes.length === 2)), lib.turn), "分けた結果が見せたものと違う");
+    step("混ざった疑いのページで、今の 1 枚と分けた場合の 2 枚が見られ、分けた結果と合う");
     assert.deepEqual(errors, []);
     console.log("ok");
   } finally {

@@ -465,8 +465,28 @@ function declPagesHTML(key) {
     ? `<div class="card" data-decl-zoom title="押すと拡大・縮小"><div class="cap" style="margin:0 0 6px"><b>${x.label}</b></div>${pageSVG(x.p, L.strokes, undefined, 0, [...zoneMarks(x.n, x.p), ...(x.hot || [])], Infinity, x.hot)}<div class="cap mute"><span>今の読みでは ${esc(x.n.title)} の ${x.i + 1} 枚目</span><span>${esc(fmtTime(keyTime(x.p.strokes[0])))}</span></div></div>`
     : `<p class="mute" style="font-size:13px">この宣言のあとには、次の宣言まで何も書いていません。</p>`).join("")}</div>`;
 }
-/** 宣言のページを開く・閉じるボタン。絵は開いたときに作る（open: はじめから開いておく） */
-const declPagesUI = (key, open = false) => `<button class="link" data-decl-pages="${esc(key)}" aria-expanded="${open}">${open ? "ページを隠す" : "ページを見る"}</button><div data-decl-box>${open ? declPagesHTML(key) : ""}</div>`;
+// 別の紙が 1 枚に混ざった疑いの要確認（anchor は、別の紙かもしれない筆跡の最初の画）
+const SHEET_PENDING = new Set(["overlap", "suspectMerged", "paperChange"]);
+/** 混ざった疑いのページ: 今の 1 枚（分かれる筆跡は橙）と、そこで分けた場合の 2 枚。分かれる範囲は、実際に分けたときと同じ（splitEnd） */
+function sheetPagesHTML(ref) {
+  const [nid, pid, anchor] = ref.split("|");
+  const n = L.notes.find(x => x.id === nid), p = n?.pages.find(x => x.id === pid);
+  if (!p) return `<p class="mute" style="font-size:13px">ページが見つかりません。</p>`;
+  const ids = p.strokes || [], from = ids.indexOf(anchor), marks = zoneMarks(n, p);
+  const card = (label, svg, cap) => `<div class="card" data-decl-zoom title="押すと拡大・縮小"><div class="cap" style="margin:0 0 6px"><b>${label}</b></div>${svg}<div class="cap mute"><span>${cap}</span></div></div>`;
+  const where = `${esc(n.title)} の ${n.pages.indexOf(p) + 1} 枚目`;
+  if (from <= 0) return `<div class="declPages">${card("今のページ", pageSVG(p, L.strokes, undefined, 0, marks), where)}</div>`;
+  const end = splitEnd(p, from), moving = ids.slice(from, end), stay = [...ids.slice(0, from), ...ids.slice(end)];
+  const part = (strokes, m) => pageSVG({ ...p, strokes }, L.strokes, undefined, 0, m);
+  return `<div class="declPages">`
+    + card("今のページ（橙が別の紙かもしれない筆跡）", pageSVG(p, L.strokes, undefined, from, marks, end), where)
+    + card("分けた場合: このページに残る筆跡", part(stay, marks), `${stay.length} 画・${esc(fmtTime(keyTime(stay[0])))} から`)
+    + card("分けた場合: 新しいページ", part(moving, []), `${moving.length} 画・${esc(fmtTime(keyTime(anchor)))} から`) + `</div>`;
+}
+/** ページを開く・閉じるボタン。絵は開いたときに作る（kind: decl = 宣言の前後のページ、sheet = 混ざった疑いのページ。open: はじめから開いておく） */
+const peekHTML = (kind, ref) => (kind === "sheet" ? sheetPagesHTML(ref) : declPagesHTML(ref));
+const peekUI = (kind, ref, open) => `<button class="link" data-peek="${kind}" data-ref="${esc(ref)}" aria-expanded="${open}">${open ? "ページを隠す" : "ページを見る"}</button><div>${open ? peekHTML(kind, ref) : ""}</div>`;
+const declPagesUI = (key, open = false) => peekUI("decl", key, open);
 const UNCONFIRMED_MSG = "このページの取り込みは、宣言の確認待ちです（宣言が確定してから、分ける・重ねるなどをしてください）";
 const effectiveSettings = () => staged.settings ? { ...(L.settings || {}), ...staged.settings } : L.settings;
 /** 宣言が確定した取り込みだけ（表示・要確認・manifest に使う）。印のないライブラリではすべて。
@@ -939,7 +959,7 @@ const isDeclPending = q => DECL_PENDING.has(q.kind) && !!q.anchor;
 function pendingDone(q) {
   const cmd = isDeclPending(q);
   return effectiveItems().some(c => c.ok === q.key || (cmd && c.command === q.anchor)
-    || ((q.kind === "overlap" || q.kind === "suspectMerged" || q.kind === "paperChange") && c.split === true && c.before === q.anchor)
+    || (SHEET_PENDING.has(q.kind) && c.split === true && c.before === q.anchor)
     || (q.kind === "orientation" && c.pageOf === q.anchor && c.orientation != null));
 }
 // 宣言そのものの要確認（宣言が確定する前でも出す）
@@ -990,18 +1010,20 @@ function viewPending() {
   if (!items.length) return `<h2>要確認</h2>${head}<p class="mute">ありません</p>`;
   let h = `<h2>要確認</h2>${head}`;
   h += `<table><tr><th></th><th>ノート</th><th>内容</th><th></th></tr>`;
+  let sheets = 0;   // はじめから開くのは、混ざった疑いの最初の 5 件まで（多いと重い）
   for (const q of items) {
     const cmd = isDeclPending(q);
     const done = pendingDone(q);
     h += `<tr${done ? ` style="opacity:.45"` : ""}><td>${prevSVG(q.preview || (q.anchor && eventOf(q.anchor)?.preview), true)}</td><td>${esc(q.note.title)}${q.page ? `<br><button class="link" style="white-space:nowrap" data-goto="${esc(q.note.id)}|${esc(q.page)}">ページ</button>` : ""}</td><td>${esc(q.reason || q.kind)}${q.value ? ` <code>${esc(q.value)}</code>` : ""}</td><td>`;
     h += `<button data-ok="${esc(q.key)}">このままでよい</button>`;
-    if ((q.kind === "overlap" || q.kind === "suspectMerged" || q.kind === "paperChange") && q.anchor)
+    if (SHEET_PENDING.has(q.kind) && q.anchor)
       h += ` <button data-pend-split="${esc(q.anchor)}" title="${q.kind === "overlap" ? "重ねて書き始めた位置から" : q.kind === "paperChange" ? "コードが変わった位置から" : "疑わしい位置から"}新しいページにします">別の紙だった（ここから分ける）</button>`;
     if (q.kind === "orientation" && q.anchor)
       h += `<div class="keys">${[0, 90, 180, 270].map(r => `<button data-pend-orient="${esc(q.anchor)}" data-v="${r}">${r}°</button>`).join("")}</div>`;
     if (cmd) h += llmUI(q.anchor) + readUI(q.anchor, q.kind === "unread" ? null : q.value);
     h += `</td></tr>`;
     if (cmd && eventOf(q.anchor)?.strokes?.length) h += `<tr><td colspan="4">${declPagesUI(q.anchor, q.kind === "unread" && !done)}</td></tr>`;
+    if (SHEET_PENDING.has(q.kind) && q.page && q.anchor) h += `<tr><td colspan="4">${peekUI("sheet", `${q.note.id}|${q.page}|${q.anchor}`, !done && sheets++ < 5)}</td></tr>`;
   }
   return h + `</table>`;
 }
@@ -1685,9 +1707,9 @@ document.addEventListener("click", async ev => {
       staged.add.push(d.bulk === "trash" ? { pageOf: k, exclude: true } : d.bulk === "rot" ? { pageOf: k, orientation: rot } : { pageOf: k, note: to }); }
     picked.clear(); picking = false; renderStaged(); return render();
   }
-  if (d.declPages) {
+  if (d.peek) {
     const box = t.nextElementSibling, open = !box.innerHTML;
-    box.innerHTML = open ? declPagesHTML(d.declPages) : "";
+    box.innerHTML = open ? peekHTML(d.peek, d.ref) : "";
     t.textContent = open ? "ページを隠す" : "ページを見る"; t.setAttribute("aria-expanded", open);
     return;
   }
