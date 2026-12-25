@@ -289,7 +289,7 @@ function popMenu(anchor, html) {
 // 編成はブラウザで行う: 入力（raw・corrections.json・pins.json・settings.json）から
 // engine.js でノートを作り、保存のときに入力と manifest（出力）を 1 つのコミットで書く。iPad のアプリはオフライン時の暫定版。
 const E = window.PenEngine, R = window.PenRender;
-const SYMBOLS = E.SYMBOLS;   // バインダの記号（ギリシャ文字の大文字と、O・I・Y を除くラテン文字の大文字）
+const SYMBOLS = E.SYMBOLS;   // バインダの記号（ギリシャ文字の大文字と、O・I を除くラテン文字の大文字）
 const INPUTS = [["corrections.json", "corr"], ["pins.json", "pins"], ["settings.json", "settings"], ["documents.json", "docs"]];
 const L = {
   head: null, files: new Map(),          // 正規化したパス → { path, sha }
@@ -579,9 +579,9 @@ function describe(c) {
   if (c.confirmedThrough) return `宣言を確定済みにする（取り込み ${c.confirmedThrough} まで）`;
   if (c.unsure) return `自信のない宣言（${fmtTime(keyTime(c.unsure))}）${c.reason ? `: ${c.reason}` : ""}`;
   if (c.command && c.read === "none") return `宣言を取り消す（${fmtTime(keyTime(c.command))}）`;
-  if (c.command) return `読み直し: ${c.read}`;
-  if (c.newBinder) return `${c.symbol} を新しいバインダに（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))} 以降）`;
-  if (c.write) return `${c.write === "close" ? "ノートを閉じる" : c.write === "check" ? "チェック" : c.write}（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))}）`;
+  if (c.command) return `読み直し: ${E.canonDecl(c.read)}`;
+  if (c.newBinder) return `${E.canonDecl(c.symbol)} を新しいバインダに（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))} 以降）`;
+  if (c.write) return `${c.write === "close" ? "ノートを閉じる" : c.write === "check" ? "チェック" : E.canonDecl(c.write)}（${fmtTime(c.time ? new Date(c.time) : keyTime(c.before))}）`;
   if (c.split) { const x = findPage(c.before); return x ? `${x.note.title} の ${x.idx + 1} 枚目の途中から新しいページ` : "ここから新しいページ"; }
   if (c.join) return "ここで紙を分けない";
   return "";
@@ -880,7 +880,7 @@ function joinAction(n, i) {
 }
 const isDecl = v => v === "close" || E.isDeclaration(v);
 /** 宣言として受け取れない入力への説明 */
-const declHint = (v, examples) => /^[OIY]\d/i.test(v) ? "O・I・Y は 0・1・Υ と見分けられないので、記号に使えません" : /^[a-z]\d/.test(v) ? "記号は大文字で入れてください（例: A3）" : `例: ${examples}`;
+const declHint = (v, examples) => /^[OI]\d/i.test(v) ? "O・I は 0・1 と見分けられないので、記号に使えません" : /^[a-z]\d/.test(v) ? "記号は大文字で入れてください（例: A3）" : `例: ${examples}`;
 function localISO(d) {
   const p = x => String(x).padStart(2, "0"), o = -d.getTimezoneOffset(), sg = o >= 0 ? "+" : "-";
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sg}${p(Math.floor(Math.abs(o) / 60))}:${p(Math.abs(o) % 60)}`;
@@ -921,7 +921,7 @@ function viewDeclCheck(r, unsure, evs) {
     h += `<table><tr><th></th><th>日時</th><th>今の読み</th><th></th></tr>`;
     for (const x of unsure) {
       const e = evs.find(y => y.key === x.key);
-      const cur = declRead(e), cands = (x.item.candidates || []).filter(v => v && v !== cur);
+      const cur = declRead(e), cands = (x.item.candidates || []).map(E.canonDecl).filter(v => v && v !== cur);
       h += `<tr${x.answered ? ` style="opacity:.45"` : ""}><td>${prevSVG(e?.preview, true)}</td><td style="white-space:nowrap">${esc(fmtTime(keyTime(x.key)))}</td>`;
       h += `<td>${cur ? `<b>${esc(llmLabel(cur))}</b>` : `<span class="mute">${esc(e ? declLabel(e) : "（読めない）")}</span>`}${x.answered ? ` <span class="mute" style="font-size:12px">答えた</span>` : ""}${x.item.reason ? `<div class="mute" style="font-size:12px">${esc(x.item.reason)}</div>` : ""}</td><td>`;
       if (cur && !x.answered) h += `<button data-read="${esc(x.key)}" data-v="${esc(cur)}">この読みでよい（${esc(llmLabel(cur))}）</button>`;

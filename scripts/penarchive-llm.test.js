@@ -211,13 +211,13 @@ test("placeCell は灰色の印を保つ", () => {
   assert.equal(out[1].gray, undefined);
 });
 
-test("アルファベットの記号: O・I・Y のほかの大文字を読みとして受け取る。Y は Υ とみなす", () => {
+test("アルファベットの記号: O・I のほかの大文字を読みとして受け取る。Υ は Y とみなす", () => {
   const E = require("../tools/penarchive-engine.js");
-  const r = LLM.parseResponse(answer({ "1": "A01", "2": "D1?", "3": "I3", "4": "Y4", "5": "X3>Z2", "6": "x>B8", "7": "a3" }), 7);
+  const r = LLM.parseResponse(answer({ "1": "A01", "2": "D1?", "3": "I3", "4": "Υ4", "5": "X3>Z2", "6": "x>B8", "7": "a3" }), 7);
   assert.deepEqual(r[0], { read: "A01", sure: true });
   assert.deepEqual(r[1], { read: "D1", sure: false });
   assert.match(r[2].error, /宣言の形ではない/);
-  assert.deepEqual(r[3], { read: "Υ4", sure: true });
+  assert.deepEqual(r[3], { read: "Y4", sure: true });
   assert.deepEqual(r[4], { read: "Z2", sure: true, earlier: "X3" });
   assert.deepEqual(r[5], { read: "B8", sure: true, earlier: null, cancelled: true });
   assert.match(r[6].error, /宣言の形ではない/);

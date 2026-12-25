@@ -58,11 +58,14 @@ function dayStamp(ms, tz) {
 // ---------- データ定義（Model.swift） ----------
 
 // バインダの記号: LaTeX に大文字の命令があるギリシャ文字と、ラテン文字の大文字。
-// ラテン文字のうち O・I・Y は、手書きでは 0・1・Υ と形が同じで、宣言を読み分けられないので使わない
-const GREEK = ["Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Υ", "Φ", "Ψ", "Ω"];
-const LATIN = [..."ABCDEFGHJKLMNPQRSTUVWXZ"];
+// O・I は手書きでは 0・1 と形が同じで、宣言を読み分けられないので使わない。
+// Υ（ウプシロン）も Y と形が同じなので、Y（ワイ）にまとめる。前に Υ と書いた訂正は Y と読み替える（訂正のファイルは書き換えない）
+const GREEK = ["Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Φ", "Ψ", "Ω"];
+const LATIN = [..."ABCDEFGHJKLMNPQRSTUVWXYZ"];
 const SYMBOLS = [...GREEK, ...LATIN];
 const isSymbol = s => SYMBOLS.includes(s);
+/** 宣言の値・記号の Υ を Y にそろえる（"Υ3" → "Y3"、"Υ" → "Y"） */
+const canonDecl = v => (typeof v === "string" ? v.replace(/^Υ(?=\d*$)/, "Y") : v);
 const PLAIN_BINDER = "b-plain", MISC_BINDER = "b-misc";
 const PLAIN_BINDER_TITLE = "正式ノート", MISC_BINDER_TITLE = "なんでもノート";
 const NOTICE = "このファイルは自動生成です。直接編集しても次の処理で上書きされます。修正はライブラリ直下の corrections.json に書いてください。";
@@ -71,6 +74,7 @@ const isDigits = s => typeof s === "string" && s.length > 0 && s.length <= 4 && 
 /** 宣言の値を記号と数字に分ける（"Γ3" → ["Γ", "3"]、"12" → [null, "12"]）。どちらでもなければ null */
 function splitDecl(value) {
   if (!value) return null;
+  value = canonDecl(value);
   const chars = [...value];
   if (isSymbol(chars[0])) {
     const rest = chars.slice(1).join("");
@@ -316,13 +320,14 @@ class CorrectionIndex {
         return null;
       };
       if (c.newBinder === true) {
-        if (!(c.symbol && isSymbol(c.symbol))) { this.invalid.push(`${label}: symbol は ${GREEK.join(" ")} か、O・I・Y を除くラテン文字の大文字`); return; }
+        const symbol = canonDecl(c.symbol);
+        if (!(symbol && isSymbol(symbol))) { this.invalid.push(`${label}: symbol は ${GREEK.join(" ")} か、O・I を除くラテン文字の大文字`); return; }
         const p = position(); if (!p) { this.invalid.push(`${label}: newBinder には before か time が必要`); return; }
-        this.virtuals.push({ key: p[0], kind: "rebind", value: c.symbol, order: i });
+        this.virtuals.push({ key: p[0], kind: "rebind", value: symbol, order: i });
       } else if (c.write != null) {
         if (!(c.write === "close" || isDeclaration(c.write))) { this.invalid.push(`${label}: write は数字・記号つきの数字（Γ3 など）・"check"・"close"`); return; }
         const p = position(); if (!p) { this.invalid.push(`${label}: write には before か time が必要`); return; }
-        this.virtuals.push({ key: p[0], kind: "write", value: c.write, order: i });
+        this.virtuals.push({ key: p[0], kind: "write", value: canonDecl(c.write), order: i });
       } else if (c.split === true) {
         const p = position(); if (!p) { this.invalid.push(`${label}: split には before か time が必要`); return; }
         this.virtuals.push({ key: p[0], kind: "split", order: i });
@@ -332,7 +337,7 @@ class CorrectionIndex {
       } else if (c.read != null) {
         if (c.command == null) { this.invalid.push(`${label}: read には command が必要`); return; }
         if (!(c.read === "none" || isDeclaration(c.read))) { this.invalid.push(`${label}: read は数字・記号つきの数字・"check"・"none"`); return; }
-        this.reads.set(c.command, c.read);
+        this.reads.set(c.command, canonDecl(c.read));
       } else if (c.pageOf != null) {
         const s = c.pageOf;
         let used = false;
@@ -1642,7 +1647,7 @@ function compareNotes(currentList, result) {
   return diffs;
 }
 
-const api = { commandFiles, COMMANDS_FORMAT, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, GREEK, LATIN, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
+const api = { commandFiles, COMMANDS_FORMAT, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, GREEK, LATIN, canonDecl, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenEngine = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

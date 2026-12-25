@@ -23,9 +23,9 @@ const DEFAULT_MODEL = "gemini-3.8-flash";
 // 画像の解像度（Gemini 3 以降の media_resolution）は high（画像 1 枚 1,120 トークン）に固定する。
 // 何画素に縮めて読むかは公開されていない。"" は指定しない（モデルの既定）
 const DEFAULT_RESOLUTION = "high";
-// 記号は penarchive-engine.js の GREEK・LATIN と同じ（試験で確かめる）。O・I・Y は 0・1・Υ と見分けられないので使わない
-const GREEK = ["Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Υ", "Φ", "Ψ", "Ω"];
-const LATIN = [..."ABCDEFGHJKLMNPQRSTUVWXZ"];
+// 記号は penarchive-engine.js の GREEK・LATIN と同じ（試験で確かめる）。O・I は 0・1 と見分けられないので使わない。Υ は Y にまとめる
+const GREEK = ["Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Φ", "Ψ", "Ω"];
+const LATIN = [..."ABCDEFGHJKLMNPQRSTUVWXYZ"];
 const SYMBOLS = [...GREEK, ...LATIN];
 const READ_RE = new RegExp(`^[${SYMBOLS.join("")}]?\\d{1,4}$`);
 const isRead = v => v === "check" || v === "none" || READ_RE.test(v);
@@ -134,7 +134,7 @@ function buildPrompt({ count, previous = null, turns = 0, gray = false }) {
     "",
     "Notes on shapes:",
     "- The letter, if any, comes first (leftmost) and is about the same size as the digits or larger. Δ is a closed triangle; Λ has no bottom stroke. Π has a top bar and two legs; its bar may extend over the next digit.",
-    "- The letters O, I and Y are never used: a circle is the digit 0, a single vertical stroke is the digit 1, and a Y shape is Υ (Upsilon).",
+    "- The letters O and I are never used: a circle is the digit 0 and a single vertical stroke is the digit 1. A Y shape is always the Latin letter Y, never Greek Upsilon. E may be written in rounded strokes like \"ε\"; answer \"E\".",
     "- Some letters resemble digits or other letters: D and 0, Z and 2, S and 5, G and 6, T and 7, B and 8, A and Λ, D and Δ. When the shape alone does not settle it, use the neighbouring cells, and add \"?\" if it is still unclear.",
     '- "×" with digits after it is the letter X (e.g. "X3"); "×" alone is a check mark.',
     "- Parts crossed out with horizontal lines, or scribbled over to blacken them, were cancelled by the writer: ignore them and read only what remains.",
@@ -208,10 +208,10 @@ function parseResponse(json, count) {
     if (parts.length > 2) { out.push({ error: `宣言の形ではない答え: ${read}` }); continue; }
     const sure = !/[?？]/.test(read);
     const clean = v => v.replace(/[?？]+$/, "");
-    read = clean(parts[parts.length - 1]).replace(/^Y(?=\d)/, "Υ");   // Y は使わない記号なので Υ とみなす
+    read = clean(parts[parts.length - 1]).replace(/^Υ(?=\d)/, "Y");   // Υ は Y にまとめる
     if (!isRead(read)) { out.push({ error: `宣言の形ではない答え: ${read || "（空）"}` }); continue; }
     if (parts.length === 1) { out.push({ read, sure }); continue; }
-    const e = clean(parts[0]).replace(/^Y(?=\d)/, "Υ");
+    const e = clean(parts[0]).replace(/^Υ(?=\d)/, "Y");
     if (/^[xX×]$/.test(e)) out.push({ read, sure, earlier: null, cancelled: true });
     else if (isRead(e) && e !== "none") out.push({ read, sure, earlier: e === read ? null : e });
     else out.push({ read, sure });
