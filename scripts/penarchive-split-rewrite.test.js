@@ -171,3 +171,18 @@ test("自信のない宣言の印（unsure）は、編成も commands/ も変え
   assert.equal(organize(S, [{ unsure: 3 }]).invalid.length, 1);
   assert.equal(organize(S, [{ unsure: key, candidates: ["x"] }]).invalid.length, 1);
 });
+
+test("アルファベットの記号: O・I・Y のほかの大文字でもバインダを作り、ギリシャ文字のバインダとは別になる", () => {
+  assert.equal(E.LATIN.length, 23);
+  for (const x of E.SYMBOLS) assert.ok(E.isDeclaration(x + "01"), x);
+  for (const v of ["O1", "I1", "Y1", "a1", "A", "AB1", "1A"]) assert.ok(!E.isDeclaration(v), v);
+  const { S, body, pause } = strokes();
+  for (const y of [15, 30, 45, 60]) { body(y, 3); pause(60000); }
+  const at = k => S[k * 3].id;
+  const r = organize(S, [{ before: at(0), write: "D01" }, { before: at(1), write: "Δ01" }, { before: at(2), write: "D2" }, { before: at(3), write: "O1" }]);
+  const of = s => r.notes.filter(n => n.manifest.symbol === s).map(n => n.manifest.pages.map(p => p.strokes.length));
+  assert.deepEqual(of("Δ"), [[3]]);
+  assert.equal(of("D").length, 1);
+  assert.equal(of("D")[0].length, 2);
+  assert.equal(r.notes.filter(n => n.manifest.kind === "lettered").length, 2);
+});

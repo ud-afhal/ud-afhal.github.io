@@ -23,8 +23,11 @@ const DEFAULT_MODEL = "gemini-3.8-flash";
 // 画像の解像度（Gemini 3 以降の media_resolution）は high（画像 1 枚 1,120 トークン）に固定する。
 // 何画素に縮めて読むかは公開されていない。"" は指定しない（モデルの既定）
 const DEFAULT_RESOLUTION = "high";
-const SYMBOLS = ["Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Υ", "Φ", "Ψ", "Ω"];
-const READ_RE = /^([ΓΔΘΛΞΠΣΥΦΨΩ])?\d{1,4}$/;
+// 記号は penarchive-engine.js の GREEK・LATIN と同じ（試験で確かめる）。O・I・Y は 0・1・Υ と見分けられないので使わない
+const GREEK = ["Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Υ", "Φ", "Ψ", "Ω"];
+const LATIN = [..."ABCDEFGHJKLMNPQRSTUVWXZ"];
+const SYMBOLS = [...GREEK, ...LATIN];
+const READ_RE = new RegExp(`^[${SYMBOLS.join("")}]?\\d{1,4}$`);
 const isRead = v => v === "check" || v === "none" || READ_RE.test(v);
 // 1 つの宣言の画を「回」に分ける間（ms）。これ以上あいたら、別の回（書き直しか、別のページの宣言）として描き分ける
 const SESSION_GAP_MS = 5000;
@@ -121,16 +124,19 @@ function buildPrompt({ count, previous = null, turns = 0, gray = false }) {
     "Read every cell and answer with JSON only.",
     "",
     "A valid declaration is one of:",
-    `- An optional single Greek capital letter from this list: ${SYMBOLS.join(" ")}, followed by 1 to 4 digits. Examples: "Δ6", "Σ01", "Π02", "12", "3". Keep leading zeros exactly as written ("01" stays "01").`,
+    `- An optional single capital letter, ${GREEK.join(" ")} (Greek capitals) or ${LATIN.join(" ")} (Latin capitals), followed by 1 to 4 digits. Examples: "Δ6", "Σ01", "A02", "12", "3". Keep leading zeros exactly as written ("01" stays "01").`,
     '- A check mark, written as a large "×" or as a loop like the Greek letter "α". Answer "check".',
     "",
     "How they are used (helps when a cell is ambiguous):",
-    '- "X01" (a letter and 01) starts or resumes the notebook X. Later cells then usually continue with X2, X3, ... (or just 2, 3, ...), going up by one, one per page.',
+    '- A letter and 01 (e.g. "Σ01") starts a new notebook of that letter. Later cells then usually continue with Σ2, Σ3, ... (or just 2, 3, ...), going up by one, one per page.',
     "- A check mark closes the current notebook.",
     "- The same writer drew every cell, so the same letter looks alike across cells. Compare cells with each other.",
     "",
     "Notes on shapes:",
     "- The letter, if any, comes first (leftmost) and is about the same size as the digits or larger. Δ is a closed triangle; Λ has no bottom stroke. Π has a top bar and two legs; its bar may extend over the next digit.",
+    "- The letters O, I and Y are never used: a circle is the digit 0, a single vertical stroke is the digit 1, and a Y shape is Υ (Upsilon).",
+    "- Some letters resemble digits or other letters: D and 0, Z and 2, S and 5, G and 6, T and 7, B and 8, A and Λ, D and Δ. When the shape alone does not settle it, use the neighbouring cells, and add \"?\" if it is still unclear.",
+    '- "×" with digits after it is the letter X (e.g. "X3"); "×" alone is a check mark.',
     "- Parts crossed out with horizontal lines, or scribbled over to blacken them, were cancelled by the writer: ignore them and read only what remains.",
     "- A tiny dot or speck is noise, not a character.",
     '- If nothing valid remains in a cell, answer "none" for it.',
@@ -156,7 +162,7 @@ function buildTurnsPrompt(count, turns) {
     `The cells come in groups of ${turns} (No.1–${turns}, No.${turns + 1}–${2 * turns}, ...). The cells in one group show the same handwriting turned by different angles; usually exactly one of them is upright.`,
     "Read every cell as it appears, without turning it in your head, and answer with JSON only.",
     "",
-    `A valid declaration is an optional single Greek capital letter from this list: ${SYMBOLS.join(" ")}, followed by 1 to 4 digits ("Δ6", "Σ01", "12", keep leading zeros), or a check mark (a large "×" or an "α"-like loop), answered as "check".`,
+    `A valid declaration is an optional single capital letter, ${GREEK.join(" ")} (Greek capitals) or ${LATIN.join(" ")} (Latin capitals), followed by 1 to 4 digits ("Δ6", "Σ01", "12", keep leading zeros), or a check mark (a large "×" or an "α"-like loop), answered as "check".`,
     'Answer "!" for a cell whose handwriting is not upright. Parts crossed out or scribbled over were cancelled: ignore them. A tiny dot is noise.',
     "",
     `Answer format: one JSON object whose keys are "1" to "${count}" and whose values are the readings or "!", e.g. {"1": "!", "2": "Δ7", "3": "!"}. Add "?" at the end of a reading only when you are not sure of it. No other text.`,
@@ -202,10 +208,10 @@ function parseResponse(json, count) {
     if (parts.length > 2) { out.push({ error: `宣言の形ではない答え: ${read}` }); continue; }
     const sure = !/[?？]/.test(read);
     const clean = v => v.replace(/[?？]+$/, "");
-    read = clean(parts[parts.length - 1]);
+    read = clean(parts[parts.length - 1]).replace(/^Y(?=\d)/, "Υ");   // Y は使わない記号なので Υ とみなす
     if (!isRead(read)) { out.push({ error: `宣言の形ではない答え: ${read || "（空）"}` }); continue; }
     if (parts.length === 1) { out.push({ read, sure }); continue; }
-    const e = clean(parts[0]);
+    const e = clean(parts[0]).replace(/^Y(?=\d)/, "Υ");
     if (/^[xX×]$/.test(e)) out.push({ read, sure, earlier: null, cancelled: true });
     else if (isRead(e) && e !== "none") out.push({ read, sure, earlier: e === read ? null : e });
     else out.push({ read, sure });

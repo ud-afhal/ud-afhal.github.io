@@ -57,7 +57,11 @@ function dayStamp(ms, tz) {
 
 // ---------- データ定義（Model.swift） ----------
 
-const SYMBOLS = ["Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Υ", "Φ", "Ψ", "Ω"];
+// バインダの記号: LaTeX に大文字の命令があるギリシャ文字と、ラテン文字の大文字。
+// ラテン文字のうち O・I・Y は、手書きでは 0・1・Υ と形が同じで、宣言を読み分けられないので使わない
+const GREEK = ["Γ", "Δ", "Θ", "Λ", "Ξ", "Π", "Σ", "Υ", "Φ", "Ψ", "Ω"];
+const LATIN = [..."ABCDEFGHJKLMNPQRSTUVWXZ"];
+const SYMBOLS = [...GREEK, ...LATIN];
 const isSymbol = s => SYMBOLS.includes(s);
 const PLAIN_BINDER = "b-plain", MISC_BINDER = "b-misc";
 const PLAIN_BINDER_TITLE = "正式ノート", MISC_BINDER_TITLE = "なんでもノート";
@@ -312,7 +316,7 @@ class CorrectionIndex {
         return null;
       };
       if (c.newBinder === true) {
-        if (!(c.symbol && isSymbol(c.symbol))) { this.invalid.push(`${label}: symbol は ${SYMBOLS.join(" ")} のどれか`); return; }
+        if (!(c.symbol && isSymbol(c.symbol))) { this.invalid.push(`${label}: symbol は ${GREEK.join(" ")} か、O・I・Y を除くラテン文字の大文字`); return; }
         const p = position(); if (!p) { this.invalid.push(`${label}: newBinder には before か time が必要`); return; }
         this.virtuals.push({ key: p[0], kind: "rebind", value: c.symbol, order: i });
       } else if (c.write != null) {
@@ -1638,7 +1642,7 @@ function compareNotes(currentList, result) {
   return diffs;
 }
 
-const api = { commandFiles, COMMANDS_FORMAT, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
+const api = { commandFiles, COMMANDS_FORMAT, organize, compareNotes, canonJSON, pendingExports, sendingSet, markSent, exportPlain, buildReport, appleJSON, isoDate, sanitize, Rotation, PEN_BOOKS, SYMBOLS, GREEK, LATIN, splitDecl, isDeclaration, loadSettings, DEFAULT_SETTINGS, StrokeKey, StableHasher, StrokeItem, OrientationEvidence, PageSummary, monthOf, fileStem, A4_LANDSCAPE };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.PenEngine = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
