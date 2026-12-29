@@ -1416,6 +1416,16 @@
         下書きを開く
       </button>
 
+      <button
+        id="deleteDraft"
+        class="editor-button"
+        type="button"
+        title="選択した下書きを、このブラウザーから削除"
+        disabled
+      >
+        下書きを削除
+      </button>
+
       <label class="workspace-checkbox">
         <input id="autoPreview" type="checkbox" checked>
         自動プレビュー
@@ -2037,6 +2047,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
         copySource: document.getElementById("copySource"),
         draftSelect: document.getElementById("draftSelect"),
         openDraft: document.getElementById("openDraft"),
+        deleteDraft: document.getElementById("deleteDraft"),
         draftStatus: document.getElementById("draftStatus"),
         previewStatus: document.getElementById("previewStatus"),
         operationStatus: document.getElementById("operationStatus"),
@@ -2216,6 +2227,8 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           !draftCatalog.has(ui.draftSelect.value) ||
           ui.draftSelect.value === draftState.id;
 
+        ui.deleteDraft.disabled = ui.openDraft.disabled;
+
         ui.restoreDraft.disabled =
           switchingSource ||
           !draftState.recovery?.record;
@@ -2241,7 +2254,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
         } else if (draftState.error) {
           setStatus(
             ui.draftStatus,
-            "下書きを保存・確認できません：" +
+            "下書きを保存できません：" +
               draftState.error +
               " ソースファイルでも保存してください。",
             "error"
@@ -2283,6 +2296,61 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
       // 下書きストレージ
       // ================================================================
 
+      // このサイト（同じドメインのほかのページを含む）が localStorage に置いている文字数。
+      function storageUsage() {
+        const usage = { total: 0, drafts: 0, pen: 0 };
+
+        for (let index = 0; index < localStorage.length; index++) {
+          const key = localStorage.key(index);
+          const size = key.length + (localStorage.getItem(key) ?? "").length;
+
+          usage.total += size;
+
+          if (key.startsWith("mystyleEditorWorkspace:")) usage.drafts += size;
+          if (key === "pa.pen.pending") usage.pen += size;
+        }
+
+        return usage;
+      }
+
+      function describeDraftError(error) {
+        const name = error?.name || "Error";
+
+        if (name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED") {
+          let detail = "";
+
+          try {
+            const usage = storageUsage();
+            const format = (size) => (size / 10000).toFixed(1) + "万字";
+
+            detail =
+              `（使用中：${format(usage.total)}、うち下書き ${format(usage.drafts)}` +
+              (usage.pen ? `、PenArchiveの未保存の筆跡 ${format(usage.pen)}` : "") +
+              "）";
+          } catch {
+            // 使用量を調べられなくても、原因は表示する。
+          }
+
+          return (
+            `ブラウザーの保存容量がいっぱいです${detail}。` +
+            "「下書きを削除」で不要な下書きを消すと、保存をやり直します。"
+          );
+        }
+
+        if (name === "SecurityError") {
+          return "ブラウザーの設定で、このサイトの保存が禁止されています。";
+        }
+
+        if (name === "DraftFormatError") {
+          return (
+            "この下書きの保存データが壊れているため、上書きを止めています。" +
+            "元のデータは消していません。"
+          );
+        }
+
+        return `原因を特定できませんでした（${name}）。`;
+      }
+
       function draftStorageKey(id) {
         return DRAFT_PREFIX + id;
       }
@@ -2292,7 +2360,13 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           return null;
         }
 
-        const record = JSON.parse(raw);
+        let record = null;
+
+        try {
+          record = JSON.parse(raw);
+        } catch {
+          // 下の形式の確認でまとめて扱う。
+        }
 
         if (
           !record ||
@@ -2304,9 +2378,11 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           typeof record.writer !== "string" ||
           !Number.isFinite(record.updatedAt)
         ) {
-          throw new Error(
+          const error = new Error(
             "下書きデータの形式を確認してください。"
           );
+          error.name = "DraftFormatError";
+          throw error;
         }
 
         return record;
@@ -2388,6 +2464,62 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
         });
 
         refreshDraftSelect();
+      }
+
+      // 選択中の下書きを、確認してからこのブラウザーから消す。GitHub のファイルには触れない。
+      function deleteSelectedDraft() {
+        const id = ui.draftSelect.value;
+        const entry = draftCatalog.get(id);
+
+        if (!entry || id === draftState.id) {
+          return;
+        }
+
+        try {
+          const record = readDraft(id);
+          const link = readGithubLink(id);
+          const backedUp = Boolean(
+            record && link &&
+            link.path === GITHUB_DIR + record.name &&
+            linkMatches(link, record.source)
+          );
+
+          if (!window.confirm(
+            `下書き「${entry.name}」（${formatSavedTime(entry.updatedAt)}）を` +
+            "このブラウザーから削除しますか？元に戻せません。\n\n" +
+            (backedUp
+              ? `この内容は、GitHubの ${link.path} に保存した記録があります。`
+              : "この内容をGitHubに保存した記録はありません。")
+          )) {
+            return;
+          }
+
+          // 以前の場所の控えも消す。残すと、次に開いたときに写し直されて復活する。
+          const keys = [];
+
+          for (let index = 0; index < localStorage.length; index++) {
+            const key = localStorage.key(index);
+
+            if (
+              key === draftStorageKey(id) ||
+              key === githubLinkKey(id) ||
+              key.match(LEGACY_KEY)?.[2] === id
+            ) {
+              keys.push(key);
+            }
+          }
+
+          for (const key of keys) localStorage.removeItem(key);
+
+          draftCatalog.delete(id);
+          refreshDraftSelect();
+          setOperationStatus(`下書き「${entry.name}」を削除しました。`, "ok");
+
+          if (draftState.error) scheduleDraftSave();
+        } catch (error) {
+          console.warn("下書きを削除できませんでした。", error);
+          setOperationStatus("下書きを削除できませんでした。", "error");
+        }
       }
 
       function scanDraftCatalog() {
@@ -2618,8 +2750,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
             console.warn("下書き保存に失敗しました。", error);
 
             if (draftState.id === expectedId) {
-              draftState.error =
-                "ブラウザーの保存制限、空き容量、または保存データを確認してください。";
+              draftState.error = describeDraftError(error);
             }
 
             return false;
@@ -2652,7 +2783,8 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           return;
         }
 
-        if (!hasUnsavedDraft()) {
+        // エラーのあとは、内容が保存済みのものに戻っていても、保存できる状態かを確かめ直す。
+        if (!hasUnsavedDraft() && !draftState.error) {
           cancelDraftTimers();
           updateDraftStatus();
           return;
@@ -2729,6 +2861,8 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           const remoteRevision = remote?.revision ?? null;
 
           if (remoteRevision === draftState.revision) {
+            // 前の保存が失敗していたら、タブに戻ったときにやり直す。
+            if (draftState.error) scheduleDraftSave();
             return;
           }
 
@@ -5150,6 +5284,59 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
         }
       }
 
+      // 保存した内容との比較用の短い値。本文そのものを二重に置かないために使う。
+      function sourceDigest(source) {
+        let a = 0xdeadbeef;
+        let b = 0x41c6ce57;
+
+        for (let index = 0; index < source.length; index++) {
+          const code = source.charCodeAt(index);
+
+          a = Math.imul(a ^ code, 2654435761);
+          b = Math.imul(b ^ code, 1597334677);
+        }
+
+        a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+        b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+
+        return [source.length, (a >>> 0).toString(36), (b >>> 0).toString(36)].join("-");
+      }
+
+      function linkMatches(link, source) {
+        return typeof link.source === "string"
+          ? link.source === source
+          : link.digest === sourceDigest(source);
+      }
+
+      // 以前の記録は本文の写しを含み、下書きと同じだけ容量を使っていた。短い値に置き換える。
+      // 下書き本体を読めないものは、写しが手がかりになるので、そのまま残す。
+      function compactGithubLinks() {
+        try {
+          for (const key of Object.keys(localStorage)) {
+            if (!key.startsWith(GITHUB_LINK_PREFIX)) continue;
+
+            const id = key.slice(GITHUB_LINK_PREFIX.length);
+            const link = readGithubLink(id);
+
+            if (typeof link?.source !== "string") continue;
+
+            try {
+              if (!readDraft(id)) continue;
+            } catch {
+              continue;
+            }
+
+            const { source, ...rest } = link;
+            localStorage.setItem(
+              key,
+              JSON.stringify({ ...rest, digest: sourceDigest(source) })
+            );
+          }
+        } catch (error) {
+          console.warn("GitHubの保存情報を整理できませんでした。", error);
+        }
+      }
+
       function writeGithubLink(link) {
         try {
           localStorage.setItem(githubLinkKey(), JSON.stringify(link));
@@ -5175,7 +5362,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           setStatus(githubUi.status, "GitHub：未保存");
         } else if (
           link.path !== GITHUB_DIR + snapshot.name ||
-          link.source !== snapshot.source
+          !linkMatches(link, snapshot.source)
         ) {
           setStatus(
             githubUi.status,
@@ -5340,7 +5527,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           writeGithubLink({
             path,
             sha: meta.sha,
-            source: snapshot.source,
+            digest: sourceDigest(snapshot.source),
             savedAt: Date.now()
           });
 
@@ -5502,7 +5689,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
             writeGithubLink({
               path,
               sha,
-              source: snapshot.source,
+              digest: sourceDigest(snapshot.source),
               savedAt: Date.now()
             });
           }
@@ -5638,6 +5825,8 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
 
       void refreshGithubList();
 
+      ui.deleteDraft.addEventListener("click", deleteSelectedDraft);
+      compactGithubLinks();
       initializeWorkspace();
 
       void loadReferences();
