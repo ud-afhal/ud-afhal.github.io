@@ -588,7 +588,13 @@
         border-color: #888;
       }
     }
-  </style>
+  
+    .trash-panel { margin: 12px 0; padding: 12px 16px; border: 1px solid currentColor; }
+    .trash-panel[hidden] { display: none; }
+    .trash-panel p { margin: 0 0 8px; font-size: 0.85em; }
+    .trash-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+    .trash-row span { flex: 1 1 16em; overflow-wrap: anywhere; }
+</style>
 
   <!--
     目次・参考文献・公開ページ本文幅の追加スタイル。
@@ -1417,13 +1423,23 @@
       </button>
 
       <button
-        id="deleteDraft"
+        id="trashDraft"
         class="editor-button"
         type="button"
-        title="選択した下書きを、このブラウザーから削除"
+        title="選択した下書きをゴミ箱へ移す（あとで戻せます）"
         disabled
       >
-        下書きを削除
+        ゴミ箱へ
+      </button>
+
+      <button
+        id="toggleTrash"
+        class="editor-button"
+        type="button"
+        aria-expanded="false"
+        aria-controls="trashPanel"
+      >
+        ゴミ箱（0）
       </button>
 
       <label class="workspace-checkbox">
@@ -1501,6 +1517,11 @@
       role="status"
       aria-live="polite"
     ></p>
+
+    <section id="trashPanel" class="trash-panel" aria-label="ブラウザー内の下書きのゴミ箱" hidden>
+      <p>ゴミ箱の下書きは「戻す」で一覧に戻せます。容量が空くのは「完全に削除」したときだけです。GitHubのファイルは変わりません。</p>
+      <div id="trashList"></div>
+    </section>
 
     <section
       id="recoveryPanel"
@@ -2047,7 +2068,10 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
         copySource: document.getElementById("copySource"),
         draftSelect: document.getElementById("draftSelect"),
         openDraft: document.getElementById("openDraft"),
-        deleteDraft: document.getElementById("deleteDraft"),
+        trashDraft: document.getElementById("trashDraft"),
+        toggleTrash: document.getElementById("toggleTrash"),
+        trashPanel: document.getElementById("trashPanel"),
+        trashList: document.getElementById("trashList"),
         draftStatus: document.getElementById("draftStatus"),
         previewStatus: document.getElementById("previewStatus"),
         operationStatus: document.getElementById("operationStatus"),
@@ -2227,7 +2251,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           !draftCatalog.has(ui.draftSelect.value) ||
           ui.draftSelect.value === draftState.id;
 
-        ui.deleteDraft.disabled = ui.openDraft.disabled;
+        ui.trashDraft.disabled = ui.openDraft.disabled;
 
         ui.restoreDraft.disabled =
           switchingSource ||
@@ -2333,7 +2357,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
 
           return (
             `ブラウザーの保存容量がいっぱいです${detail}。` +
-            "「下書きを削除」で不要な下書きを消すと、保存をやり直します。"
+            "不要な下書きを「ゴミ箱へ」で移し、「ゴミ箱」で完全に削除すると、保存をやり直します。"
           );
         }
 
@@ -2457,6 +2481,12 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
       }
 
       function indexDraft(record) {
+        if (isTrashed(record)) {
+          draftCatalog.delete(record.id);
+          refreshDraftSelect();
+          return;
+        }
+
         draftCatalog.set(record.id, {
           id: record.id,
           name: record.name,
@@ -2466,59 +2496,183 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
         refreshDraftSelect();
       }
 
-      // 選択中の下書きを、確認してからこのブラウザーから消す。GitHub のファイルには触れない。
-      function deleteSelectedDraft() {
-        const id = ui.draftSelect.value;
-        const entry = draftCatalog.get(id);
+      // ---- 下書きのゴミ箱（このブラウザー内。GitHub のファイルには触れない） ----
+      //
+      // 印は record.writer に置く。本文は動かさず、記録も元より長くならないので、
+      // 容量がいっぱいのときでもゴミ箱へ移せて、元に戻せる。
+      const TRASH_WRITER = "trash";
 
-        if (!entry || id === draftState.id) {
+      function isTrashed(record) {
+        return record?.writer === TRASH_WRITER;
+      }
+
+      function markDraft(record, writer) {
+        localStorage.setItem(
+          draftStorageKey(record.id),
+          JSON.stringify({
+            ...record,
+            writer,
+            // 別タブで開いていたら、変更として検出させる。
+            revision: writer + "-" + Date.now().toString(36)
+          })
+        );
+      }
+
+      function trashSelectedDraft() {
+        const id = ui.draftSelect.value;
+
+        if (!draftCatalog.has(id) || id === draftState.id) {
           return;
         }
 
         try {
           const record = readDraft(id);
+
+          if (record) markDraft(record, TRASH_WRITER);
+
+          draftCatalog.delete(id);
+          refreshDraftSelect();
+          renderTrash();
+          setOperationStatus(
+            record
+              ? `下書き「${record.name}」をゴミ箱へ移しました。「ゴミ箱」から戻せます。`
+              : "選択した下書きが見つかりません。",
+            record ? "ok" : "warning"
+          );
+        } catch (error) {
+          console.warn("下書きをゴミ箱へ移せませんでした。", error);
+          setOperationStatus("下書きをゴミ箱へ移せませんでした。", "error");
+        }
+      }
+
+      function restoreTrashedDraft(id) {
+        try {
+          const record = readDraft(id);
+
+          if (isTrashed(record)) {
+            markDraft(record, "tab");
+            indexDraft(readDraft(id));
+            setOperationStatus(`下書き「${record.name}」を一覧に戻しました。`, "ok");
+          }
+        } catch (error) {
+          console.warn("下書きを戻せませんでした。", error);
+          setOperationStatus("下書きを戻せませんでした。", "error");
+        }
+
+        renderTrash();
+      }
+
+      // 完全な削除は、ゴミ箱の中のものに限り、文字を入力したときだけ行う。
+      function purgeTrashedDraft(id) {
+        try {
+          const record = readDraft(id);
+
+          if (!isTrashed(record) || id === draftState.id) {
+            renderTrash();
+            return;
+          }
+
           const link = readGithubLink(id);
           const backedUp = Boolean(
-            record && link &&
+            link &&
             link.path === GITHUB_DIR + record.name &&
             linkMatches(link, record.source)
           );
-
-          if (!window.confirm(
-            `下書き「${entry.name}」（${formatSavedTime(entry.updatedAt)}）を` +
-            "このブラウザーから削除しますか？元に戻せません。\n\n" +
+          const answer = window.prompt(
+            `「${record.name}」（${formatSavedTime(record.updatedAt)}、` +
+            `${record.source.length}字）を完全に削除します。元に戻せません。\n\n` +
             (backedUp
               ? `この内容は、GitHubの ${link.path} に保存した記録があります。`
-              : "この内容をGitHubに保存した記録はありません。")
-          )) {
+              : "【注意】この内容をGitHubに保存した記録はありません。") +
+            "\n\n削除するには「削除」と入力してください。"
+          );
+
+          if (answer?.trim() !== "削除") {
+            setOperationStatus("削除を取り消しました。");
+            return;
+          }
+
+          // 入力を待つ間に別のタブで戻されていたら、消さない。
+          if (readDraft(id)?.revision !== record.revision) {
+            setOperationStatus(
+              "この下書きは別のタブで変更されたため、削除しませんでした。",
+              "warning"
+            );
+            renderTrash();
             return;
           }
 
           // 以前の場所の控えも消す。残すと、次に開いたときに写し直されて復活する。
-          const keys = [];
-
-          for (let index = 0; index < localStorage.length; index++) {
-            const key = localStorage.key(index);
-
-            if (
-              key === draftStorageKey(id) ||
-              key === githubLinkKey(id) ||
-              key.match(LEGACY_KEY)?.[2] === id
-            ) {
-              keys.push(key);
-            }
-          }
+          const keys = Object.keys(localStorage).filter((key) =>
+            key === draftStorageKey(id) ||
+            key === githubLinkKey(id) ||
+            key.match(LEGACY_KEY)?.[2] === id
+          );
 
           for (const key of keys) localStorage.removeItem(key);
 
-          draftCatalog.delete(id);
-          refreshDraftSelect();
-          setOperationStatus(`下書き「${entry.name}」を削除しました。`, "ok");
+          setOperationStatus(`下書き「${record.name}」を完全に削除しました。`, "ok");
 
           if (draftState.error) scheduleDraftSave();
         } catch (error) {
           console.warn("下書きを削除できませんでした。", error);
           setOperationStatus("下書きを削除できませんでした。", "error");
+        }
+
+        renderTrash();
+      }
+
+      function renderTrash() {
+        const records = [];
+
+        try {
+          for (const key of Object.keys(localStorage)) {
+            if (!key.startsWith(DRAFT_PREFIX)) continue;
+
+            try {
+              const record = readDraft(key.slice(DRAFT_PREFIX.length));
+
+              if (isTrashed(record)) records.push(record);
+            } catch {
+              // 読めない下書きは、ゴミ箱にも出さない（消させない）。
+            }
+          }
+        } catch {
+          // 保存が使えないときは空として扱う。
+        }
+
+        records.sort((left, right) => right.updatedAt - left.updatedAt);
+        ui.toggleTrash.textContent = `ゴミ箱（${records.length}）`;
+        ui.trashList.replaceChildren();
+
+        if (!records.length) {
+          ui.trashList.textContent = "ゴミ箱は空です。";
+          return;
+        }
+
+        for (const record of records) {
+          const row = document.createElement("div");
+          const label = document.createElement("span");
+
+          row.className = "trash-row";
+          label.textContent =
+            `${record.name} — ${formatSavedTime(record.updatedAt)}（${record.source.length}字）`;
+          row.append(label);
+
+          for (const [text, action] of [
+            ["戻す", restoreTrashedDraft],
+            ["完全に削除…", purgeTrashedDraft]
+          ]) {
+            const button = document.createElement("button");
+
+            button.type = "button";
+            button.className = "editor-button";
+            button.textContent = text;
+            button.addEventListener("click", () => action(record.id));
+            row.append(button);
+          }
+
+          ui.trashList.append(row);
         }
       }
 
@@ -2539,7 +2693,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
           try {
             const record = readDraft(id);
 
-            if (record) {
+            if (record && !isTrashed(record)) {
               draftCatalog.set(record.id, {
                 id: record.id,
                 name: record.name,
@@ -3748,6 +3902,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
         if (rememberedId) {
           try {
             saved = readDraft(rememberedId);
+            if (isTrashed(saved)) saved = null;
           } catch {
             setOperationStatus(
               "前回の下書きを読み取れませんでした。" +
@@ -4004,6 +4159,7 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
             }
           }
 
+          renderTrash();
           synchronizeCurrentDraft();
         } catch {
           setOperationStatus(
@@ -5825,7 +5981,13 @@ $A\subseteq B$ であり、$B\subseteq C$ であるから、推移性により $
 
       void refreshGithubList();
 
-      ui.deleteDraft.addEventListener("click", deleteSelectedDraft);
+      ui.trashDraft.addEventListener("click", trashSelectedDraft);
+      ui.toggleTrash.addEventListener("click", () => {
+        ui.trashPanel.hidden = !ui.trashPanel.hidden;
+        ui.toggleTrash.setAttribute("aria-expanded", String(!ui.trashPanel.hidden));
+        renderTrash();
+      });
+      renderTrash();
       compactGithubLinks();
       initializeWorkspace();
 
