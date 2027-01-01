@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laver table の行の作用と臨界点 | Chicken-generic over Rice</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+.laver-form{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin:1em 0}
+.laver-form label{display:inline-flex;align-items:center;gap:6px}
+.laver-form input{width:7em;min-height:40px;padding:6px 8px;border:1px solid var(--site-border);border-radius:2px;background:#fff;color:inherit;font:inherit}
+.laver-form button{min-height:40px;padding:6px 16px;border:1px solid #314a67;border-radius:2px;background:#314a67;color:#fff;font:inherit;cursor:pointer}
+#error{color:#a00000}
+.laver-scroll{max-width:100%;max-height:80vh;overflow:auto;border:1px solid var(--site-border);background:#fff;width:fit-content}
+.laver-scroll table{border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums;overflow-wrap:normal}
+.laver-scroll th,.laver-scroll td{padding:3px 9px;text-align:right;white-space:nowrap;font-weight:400}
+.laver-scroll th{position:sticky;background:#e9dfdf;font-weight:700}
+.laver-scroll thead th{top:0;z-index:1}
+.laver-scroll tbody th{left:0}
+.laver-scroll thead th:first-child{left:0;z-index:2}
+.laver-scroll td.crit{background:#dbe6f3;font-weight:700}
+.laver-scroll td.cap{color:#767676}
+.laver-scroll td.period{border-left:1px solid var(--site-border)}
+.laver-scroll tr.now td{border-top:1px solid #314a67;border-bottom:1px solid #314a67}
+.laver-scroll th button{padding:0 2px;border:0;background:none;color:var(--site-link);font:inherit;text-decoration:underline;cursor:pointer}
+.move{margin:1.2em 0}
+.move h3{margin:0 0 .3em}
+.move p{margin:.3em 0}
+.move .pic{max-width:100%;overflow-x:auto;border:1px solid var(--site-border);background:#fff;width:fit-content}
+.move svg{display:block}
+.move svg text{font:13px Arial,sans-serif;fill:#202020;text-anchor:middle}
+</style>
+</head><body id="top"><header class="site-header"><a class="site-brand" href="/"><img src="/images/header.png" alt="ホーム"></a><nav class="site-nav" aria-label="メインナビゲーション"><a href="/">ホーム</a><a href="/materials.html">資料</a><a href="/updates.html">更新履歴</a><a href="/about.html">このサイトについて</a><a href="/links.html">リンク</a></nav>
+</header>
+<main class="paper">
+<h1>Laver table の行の作用 <i>J<sub>a</sub></i> と臨界点</h1>
+<p>サイズ 2<sup><i>s</i></sup> の <a href="/tools/laver.html">Laver table</a> <i>A<sub>s</sub></i> の行 <i>a</i> に対し，{0, …, <i>s</i>} からそれ自身への写像 <i>J<sub>a</sub></i> を次で定めます．</p>
+<p><i>J<sub>a</sub></i>(<i>t</i>) = <i>v<sub>s</sub></i>(<i>a</i> ∗ 2<sup><i>t</i></sup>)　（<i>v<sub>s</sub></i> は2進付値で，<i>v<sub>s</sub></i>(2<sup><i>s</i></sup>) = <i>s</i>）</p>
+<form class="laver-form" id="form" novalidate>
+<label>レベル <i>s</i> <input id="level" type="text" inputmode="numeric" autocomplete="off" value="10" aria-describedby="help"></label>
+<label>行 <i>a</i> <input id="a" type="text" inputmode="numeric" autocomplete="off" value="1" aria-describedby="help"></label>
+<label>行 <i>b</i>（省略可） <input id="b" type="text" inputmode="numeric" autocomplete="off" value="" aria-describedby="help"></label>
+<button type="submit">計算</button>
+</form>
+<p id="help"><i>s</i> は 0 以上 20 以下，<i>a</i>, <i>b</i> は 1 以上 2<sup><i>s</i></sup> 以下の整数です．<i>b</i> も入れると，適用 <i>J<sub>a</sub></i> ▷ <i>J<sub>b</sub></i> = <i>J</i><sub><i>a</i>∗<i>b</i></sub> と合成 <i>J<sub>a</sub></i><i>J<sub>b</sub></i> = <i>J</i><sub><i>a</i>∗(<i>b</i>+1)−1</sub> も計算します（添字は 2<sup><i>s</i></sup> を法として読みます）．</p>
+<p id="error" role="alert" hidden></p>
+<p id="busy" role="status" hidden>計算中です．</p>
+<section id="result" hidden>
+<h2>臨界点の移動</h2>
+<p>上の段の <i>t</i> から下の段の <i>J</i>(<i>t</i>) へ矢印を引いています．灰色は動かない点，青は動く点，破線は値が <i>s</i> に達した点です．最初に動く <i>t</i> が臨界点です．</p>
+<div id="moves" aria-live="polite"></div>
+<h2>値の表</h2>
+<p>青い欄が臨界点，灰色の数字は値が <i>s</i> に達した欄です．</p>
+<div class="laver-scroll" id="values" tabindex="0" role="region" aria-label="値の表"></div>
+<div id="all-box"><h2>すべての行</h2>
+<p>行の番号を押すと，その行を <i>a</i> として計算します．</p>
+<div class="laver-scroll" id="all" tabindex="0" role="region" aria-label="すべての行の表"></div></div>
+</section>
+<h2>読み方</h2>
+<ul>
+<li>I3 の初等埋め込み <i>j</i> : <i>V<sub>λ</sub></i> → <i>V<sub>λ</sub></i> があるとき，<i>j</i><sub>[1]</sub> = <i>j</i>，<i>j</i><sub>[<i>a</i>+1]</sub> = <i>j</i><sub>[<i>a</i>]</sub>(<i>j</i>) とし，<i>j</i> が生成する代数に現れる臨界点を小さい順に <i>γ</i><sub>0</sub> &lt; <i>γ</i><sub>1</sub> &lt; … と並べます．<i>a</i> &lt; 2<sup><i>s</i></sup> なら crit(<i>j</i><sub>[<i>a</i>]</sub>) = <i>γ<sub>t</sub></i>（<i>t</i> は <i>a</i> の2進付値）で，<i>J<sub>a</sub></i>(<i>t</i>) &lt; <i>s</i> なら <i>j</i><sub>[<i>a</i>]</sub>(<i>γ<sub>t</sub></i>) = <i>γ</i><sub><i>J<sub>a</sub></i>(<i>t</i>)</sub> です．</li>
+<li><i>J<sub>a</sub></i>(<i>t</i>) &lt; <i>s</i> となった値は，<i>s</i> を大きくしても変わりません．<i>J<sub>a</sub></i>(<i>t</i>) = <i>s</i> は「行き先が <i>s</i> 番目以降」という意味で，その先は <i>s</i> を大きくしないと分かりません．</li>
+<li><i>J<sub>a</sub></i>(<i>t</i>) = <i>s</i> となるのは，行 <i>a</i> の周期が 2<sup><i>t</i></sup> を割り切るとき，かつそのときに限ります．</li>
+<li><i>J</i><sub>1</sub> の値は 0, 1, 2, 3 ↦ 1, 2, 4, 8 と進みますが，<i>J</i><sub>1</sub>(4) はこのページで扱える範囲では必ず <i>s</i> になります．第1行の周期が 32 になるレベルは，あるとしても Ackermann 関数の値で下から評価されるほど大きいためです（Dougherty）．</li>
+</ul>
+</main>
+<footer class="site-footer">© 2026 Ud.afhal</footer>
+<script src="/site.js"></script>
+<script>
+(function () {
+  "use strict";
+  const MAX_LEVEL = 20;
+  const MAX_ALL = 7;
+  const $ = (id) => document.getElementById(id);
+
+  // 下の行から順に，各行の1周期分を1本の配列に詰めて求める（周期は2の冪）．
+  function laver(s) {
+    const N = 2 ** s;
+    const start = new Int32Array(N + 1);
+    const period = new Int32Array(N + 1);
+    // s = 20 で約3600万個．使う量はレベルが1上がるごとに約2.1倍になる．
+    let cells = new Int32Array(Math.max(1024, Math.ceil(150 * 2.2 ** Math.max(0, s - 4))));
+    let end = 0;
+    period[N] = N;
+    for (let a = N - 1; a >= 1; a--) {
+      start[a] = end;
+      for (let v = a + 1; ; v = cells[start[v] + (a & (period[v] - 1))]) {
+        if (end === cells.length) {
+          const wider = new Int32Array(Math.ceil(end * 1.3));
+          wider.set(cells);
+          cells = wider;
+        }
+        cells[end++] = v;
+        if (v === N) break;
+      }
+      period[a] = end - start[a];
+    }
+    const op = (a, b) => (a === N ? b : cells[start[a] + ((b - 1) & (period[a] - 1))]);
+    const val = (x) => (x === N ? s : 31 - Math.clz32(x & -x));
+    return {
+      s, N, op, val,
+      period: (a) => period[a],
+      row: (a) => Array.from({ length: s + 1 }, (_, t) => val(op(a, 2 ** t))),
+      // 合成の番号 a ∗ (b + 1) − 1．b + 1 と結果は 1 以上 N 以下の代表元で読む．
+      compose: (a, b) => (op(a, b === N ? 1 : b + 1) - 1) || N
+    };
+  }
+
+  // 臨界点から始まる軌道．s に達したら止める．
+  function orbit(J, crit, s) {
+    const points = [crit];
+    while (points[points.length - 1] < s) points.push(J[points[points.length - 1]]);
+    return points;
+  }
+
+  function picture(J, s, label) {
+    const step = 38, left = 24, top = 26, bottom = 126;
+    const x = (t) => left + step * t;
+    const out = [`<svg width="${2 * left + step * s}" height="152" role="img" aria-label="${label}">`];
+    J.forEach((u, t) => {
+      const fixed = u === t;
+      const color = fixed ? "#a9a2a2" : "#2a5d9c";
+      const dash = u === s ? ' stroke-dasharray="5 4"' : "";
+      const dx = x(u) - x(t), dy = bottom - top - 14, len = Math.hypot(dx, dy);
+      const ux = dx / len, uy = dy / len;
+      const ex = x(u), ey = bottom - 7;
+      out.push(`<line x1="${x(t)}" y1="${top + 7}" x2="${ex}" y2="${ey}" stroke="${color}" stroke-width="1.6"${dash}/>`);
+      const p = (k, w) => `${(ex - ux * k - uy * w).toFixed(1)},${(ey - uy * k + ux * w).toFixed(1)}`;
+      out.push(`<polygon points="${ex},${ey} ${p(8, 3.5)} ${p(8, -3.5)}" fill="${color}"/>`);
+    });
+    for (let t = 0; t <= s; t++) {
+      for (const y of [top, bottom]) out.push(`<circle cx="${x(t)}" cy="${y}" r="3.5" fill="#202020"/>`);
+      out.push(`<text x="${x(t)}" y="14">${t}</text><text x="${x(t)}" y="146">${t}</text>`);
+    }
+    out.push("</svg>");
+    return out.join("");
+  }
+
+  function cell(J, t, crit, s) {
+    const names = [t === crit && crit < s ? "crit" : "", J[t] === s ? "cap" : ""].filter(Boolean).join(" ");
+    return names ? `<td class="${names}">${J[t]}</td>` : `<td>${J[t]}</td>`;
+  }
+
+  function show(T, a, b) {
+    const { s, N } = T;
+    const maps = [{ name: "<i>J<sub>a</sub></i>", plain: "J_a", n: a }];
+    if (b !== null) {
+      maps.push(
+        { name: "<i>J<sub>b</sub></i>", plain: "J_b", n: b },
+        { name: "<i>J<sub>a</sub></i> ▷ <i>J<sub>b</sub></i>", plain: "J_a ▷ J_b", n: T.op(a, b) },
+        { name: "<i>J<sub>a</sub></i><i>J<sub>b</sub></i>", plain: "J_a J_b", n: T.compose(a, b) });
+    }
+    for (const m of maps) {
+      m.J = T.row(m.n);
+      m.crit = T.val(m.n);
+    }
+
+    $("moves").innerHTML = maps.map((m) => {
+      const info = m.n === N
+        ? "恒等写像です（臨界点は <i>s</i> 以降）．"
+        : `臨界点は ${m.crit}，その軌道は ${orbit(m.J, m.crit, s).map((t) => (t === s ? `${s}（= <i>s</i>）` : t)).join(" → ")}．`;
+      return `<div class="move"><h3>${m.name}（行 ${m.n}）</h3><p>${info}行の周期は ${T.period(m.n)}．</p>` +
+        `<div class="pic" tabindex="0">${picture(m.J, s, `${m.plain} による点の移動`)}</div></div>`;
+    }).join("");
+
+    $("values").innerHTML = `<table><thead><tr><th scope="col"><i>t</i></th>` +
+      maps.map((m) => `<th scope="col">${m.plain.includes(" ") ? `(${m.name})` : m.name}(<i>t</i>)</th>`).join("") + "</tr></thead><tbody>" +
+      maps[0].J.map((_, t) => `<tr><th scope="row">${t}</th>${maps.map((m) => cell(m.J, t, m.crit, s)).join("")}</tr>`).join("") +
+      "</tbody></table>";
+
+    $("all-box").hidden = s > MAX_ALL;
+    if (s <= MAX_ALL) {
+      const out = ['<table><thead><tr><th scope="col"><i>a</i> ＼ <i>t</i></th>'];
+      for (let t = 0; t <= s; t++) out.push(`<th scope="col">${t}</th>`);
+      out.push('<th scope="col">周期</th></tr></thead><tbody>');
+      for (let r = 1; r <= N; r++) {
+        const J = T.row(r), crit = T.val(r);
+        out.push(`<tr${r === a ? ' class="now"' : ""}><th scope="row"><button type="button" data-row="${r}">${r}</button></th>`,
+          ...J.map((_, t) => cell(J, t, crit, s)), `<td class="period">${T.period(r)}</td></tr>`);
+      }
+      out.push("</tbody></table>");
+      $("all").innerHTML = out.join("");
+    }
+  }
+
+  function read() {
+    const number = (id) => {
+      const text = $(id).value.normalize("NFKC").trim();
+      return text === "" ? null : /^\d{1,7}$/.test(text) ? Number(text) : NaN;
+    };
+    const s = number("level"), a = number("a"), b = number("b");
+    if (s === null || !(s <= MAX_LEVEL)) return { error: `s は 0 以上 ${MAX_LEVEL} 以下の整数で入力してください．` };
+    const inside = (x) => x >= 1 && x <= 2 ** s;
+    if (a === null || !inside(a) || (b !== null && !inside(b))) return { error: `s = ${s} のとき，a と b は 1 以上 ${2 ** s} 以下の整数で入力してください．` };
+    return { s, a, b };
+  }
+
+  let table = null;
+  let turn = 0;
+  function run() {
+    const input = read();
+    const mine = ++turn;
+    const fail = (message) => {
+      $("error").textContent = message;
+      $("error").hidden = false;
+      $("busy").hidden = $("result").hidden = true;
+    };
+    if (input.error) return fail(input.error);
+    $("error").hidden = true;
+    const finish = () => {
+      if (mine !== turn) return;
+      try {
+        if (!table || table.s !== input.s) {
+          table = null;
+          table = laver(input.s);
+        }
+      } catch (e) {
+        return fail("メモリが足りず計算できませんでした．s を小さくしてください．");
+      }
+      show(table, input.a, input.b);
+      $("busy").hidden = true;
+      $("result").hidden = false;
+    };
+    // 大きいレベルでは，「計算中」を表示してから計算を始める．
+    if (input.s > 15 && (!table || table.s !== input.s)) {
+      $("busy").hidden = false;
+      setTimeout(finish, 30);
+    } else {
+      finish();
+    }
+  }
+
+  $("form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    run();
+  });
+  $("all").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-row]");
+    if (!button) return;
+    $("a").value = button.dataset.row;
+    run();
+    $("result").scrollIntoView();
+  });
+  run();
+})();
+</script>
+</body>
+</html>
